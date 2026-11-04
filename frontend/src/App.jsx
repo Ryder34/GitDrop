@@ -451,6 +451,10 @@ function App() {
     fetch(`/api/fs/list?${params}`)
       .then((res) => res.json())
       .then((data) => {
+        if (!data.items) {
+          showToast(data.error || 'Cannot browse that location', 'error')
+          return
+        }
         setBrowsePath(data.path)
         setBrowseItems(data.items)
         setBrowseSearchTerm('')

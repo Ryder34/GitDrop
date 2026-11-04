@@ -10,7 +10,7 @@ import browseRoute from './routes/browse.js';
 import progressRoute from './routes/progress.js';
 
 const app = express();
-app.use(express.json());
+app.use(express.json({limit:'10mb'}));
 
 app.get('/api/status', (req, res) => {
   res.json({ message: 'backend is running' })

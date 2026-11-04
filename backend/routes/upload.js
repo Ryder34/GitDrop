@@ -5,6 +5,17 @@ import { readConfig } from '../config.js'
 
 const router = express.Router()
 
+async function createBlobWithRetry(octokit, params, retries = 2) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await octokit.git.createBlob(params)
+    } catch (err) {
+      if (attempt === retries) throw err
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+  }
+}
+
 // POST /api/upload
 // body: { owner, repo, branch, destPath, files: [{ path, name }], message }
 router.post('/', async (req, res) => {
@@ -33,50 +44,59 @@ router.post('/', async (req, res) => {
     const baseTreeSha = baseCommit.tree.sha
 
     // 2. Upload each file as a blob
-    const treeItems = []
-    for (const file of files) {
-      const content = fs.readFileSync(file.path, { encoding: 'base64' })
-      const { data: blob } = await octokit.git.createBlob({
+    const BATCH_SIZE = 15
+
+    let currentTreeSha = baseTreeSha
+    let currentBaseCommitSha = baseCommitSha
+
+    for (let i = 0; i < files.length; i += BATCH_SIZE) {
+      const batch = files.slice(i, i + BATCH_SIZE)
+      const treeItems = []
+
+      for (const file of batch) {
+        const content = fs.readFileSync(file.path, { encoding: 'base64' })
+        const { data: blob } = await createBlobWithRetry(octokit,{
+          owner,
+          repo,
+          content,
+          encoding: 'base64',
+        })
+
+        treeItems.push({
+          path: file.targetPath,
+          mode: '100644',
+          type: 'blob',
+          sha: blob.sha,
+        })
+      }
+
+      const { data: newTree } = await octokit.git.createTree({
         owner,
         repo,
-        content,
-        encoding: 'base64',
+        base_tree: currentTreeSha,
+        tree: treeItems,
       })
 
-      treeItems.push({
-        path: file.targetPath,
-        mode: '100644',
-        type: 'blob',
-        sha: blob.sha,
+      const { data: newCommit } = await octokit.git.createCommit({
+        owner,
+        repo,
+        message: message || `Add ${files.length} file(s) via GitDrop`,
+        tree: newTree.sha,
+        parents: [currentBaseCommitSha],
       })
+
+      currentTreeSha = newTree.sha
+      currentBaseCommitSha = newCommit.sha
     }
 
-    // 3. Create a new tree on top of the existing one
-    const { data: newTree } = await octokit.git.createTree({
-      owner,
-      repo,
-      base_tree: baseTreeSha,
-      tree: treeItems,
-    })
-
-    // 4. Create a commit pointing to that tree
-    const { data: newCommit } = await octokit.git.createCommit({
-      owner,
-      repo,
-      message: message || `Add ${files.length} file(s) via GitDrop`,
-      tree: newTree.sha,
-      parents: [baseCommitSha],
-    })
-
-    // 5. Move the branch to point at the new commit
     await octokit.git.updateRef({
       owner,
       repo,
       ref: `heads/${branch}`,
-      sha: newCommit.sha,
+      sha: currentBaseCommitSha,
     })
 
-    res.json({ success: true, commitUrl: newCommit.html_url })
+    res.json({ success: true, commitUrl: `https://github.com/${owner}/${repo}/commit/${currentBaseCommitSha}` })
   } catch (err) {
     console.error(err)
     if (err.status === 404) {

@@ -5,14 +5,24 @@ import path from 'path'
 import { walkFolder } from '../utils/walkFolder.js'
 
 const router = express.Router()
-const allowedRoot = os.homedir() // restrict browsing to under your home folder
+const allowedRoots = [
+  os.homedir(),
+  '/media',
+  '/mnt',
+  '/run/media',
+  `/run/user/${process.getuid()}/gvfs`,
+]
+
+function isPathAllowed(resolved) {
+  return allowedRoots.some((root) => resolved === root || resolved.startsWith(root + '/'))
+}
 
 router.get('/list', (req, res) => {
-  const requestedPath = req.query.path || allowedRoot
+  const requestedPath = req.query.path || os.homedir()
   const resolved = path.resolve(requestedPath)
 
   // Security: don't allow escaping outside the home directory
-  if (!resolved.startsWith(allowedRoot)) {
+  if (!isPathAllowed(resolved)) {
     return res.status(400).json({ error: 'Path not allowed' })
   }
 
@@ -53,7 +63,7 @@ router.get('/walk', (req, res) => {
   }
 
   const resolved = path.resolve(requestedPath)
-  if (!resolved.startsWith(allowedRoot)) {
+  if (!isPathAllowed(resolved)) {
     return res.status(400).json({ error: 'Path not allowed' })
   }
 
