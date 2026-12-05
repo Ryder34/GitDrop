@@ -1,6 +1,7 @@
 import express from 'express'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
+import { listDirectory } from '../utils/listDir.js'
 
 const router = express.Router()
 
@@ -24,15 +25,7 @@ router.get('/:owner/:repo', async (req, res) => {
       branchName = repoData.default_branch
     }
 
-    const { data } = await octokit.repos.getContent({
-      owner,
-      repo,
-      path: folderPath,
-      ref: branchName,
-    })
-
-    // data is an array when path is a folder, a single object when it's a file
-    const items = Array.isArray(data) ? data : [data]
+    const items = await listDirectory(octokit, { owner, repo, branch: branchName, dirPath: folderPath })
 
     const folders = items
       .filter((item) => item.type === 'dir')

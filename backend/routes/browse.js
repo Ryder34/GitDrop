@@ -2,6 +2,7 @@ import express from 'express'
 import os from 'os'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
+import { listDirectory } from '../utils/listDir.js'
 
 const router = express.Router()
 
@@ -18,20 +19,7 @@ router.get('/:owner/:repo', async (req, res) => {
   const octokit = new Octokit({ auth: config.token })
 
   try {
-    const { data } = await octokit.repos.getContent({
-      owner,
-      repo,
-      path: folderPath,
-      ref: branch,
-    })
-
-    const items = Array.isArray(data) ? data : [data]
-    const entries = items.map((item) => ({
-      name: item.name,
-      path: item.path,
-      type: item.type, // 'file' or 'dir'
-      size: item.size,
-    }))
+    const entries = await listDirectory(octokit, { owner, repo, branch, dirPath: folderPath })
 
     res.json({ entries })
   } catch (err) {

@@ -5,6 +5,7 @@ import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
 import { gitBlobHash } from '../utils/blobHash.js'
 import { routeFile } from '../limits.js'
+import { listDirectory } from '../utils/listDir.js'
 
 const router = express.Router()
 
@@ -38,18 +39,7 @@ router.post('/', async (req, res) => {
     async function getFolderListing(destFolder) {
       if (folderCache.has(destFolder)) return folderCache.get(destFolder)
 
-      let remoteEntries = []
-      try {
-        const { data } = await octokit.repos.getContent({
-          owner,
-          repo,
-          path: destFolder,
-          ref: branch,
-        })
-        remoteEntries = Array.isArray(data) ? data : [data]
-      } catch (err) {
-        if (err.status !== 404) throw err
-      }
+      const remoteEntries = await listDirectory(octokit, { owner, repo, branch, dirPath: destFolder })
 
       const byName = new Map(remoteEntries.map((e) => [e.name, e]))
       folderCache.set(destFolder, byName)

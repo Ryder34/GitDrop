@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import './App.css'
 
+const MAX_PER_FOLDER = 900
+
 function App() {
   const [connected, setConnected] = useState(false)
   const [username, setUsername] = useState('')
@@ -165,13 +167,7 @@ function App() {
         owner,
         repo,
         branch,
-        files: selectedFiles.map((f) => {
-          // Folder-sourced files keep their nested structure; plain files go directly in currentPath
-          const targetPath = f.folderRoot
-            ? (currentPath ? `${currentPath}/${f.folderRoot}/${f.relativePath}` : `${f.folderRoot}/${f.relativePath}`)
-            : (currentPath ? `${currentPath}/${f.name}` : f.name)
-          return { path: f.path, name: f.name, targetPath }
-        }),
+        files: buildTargetPaths(selectedFiles, currentPath),
       }),
     })
     const planData = await planRes.json()
@@ -669,6 +665,38 @@ function App() {
       if (item.type === 'repo') await handleDownload(item)
     }
     setSelectedRemoteFiles([])
+  }
+
+
+  function buildTargetPaths(files, basePath) {
+    const targets = files.map((f) => ({
+      file: f,
+      rel: f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name,
+    }))
+
+    const dirOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
+    const groups = new Map()
+    for (const t of targets) {
+      const dir = dirOf(t.rel)
+      if (!groups.has(dir)) groups.set(dir, [])
+      groups.get(dir).push(t)
+    }
+
+    // Only directories that would go over the limit get split into parts
+    for (const [dir, items] of groups) {
+      if (items.length <= MAX_PER_FOLDER) continue
+      items.sort((a, b) => a.file.name.localeCompare(b.file.name))
+      items.forEach((t, i) => {
+        const part = String(Math.floor(i / MAX_PER_FOLDER) + 1).padStart(3, '0')
+        t.rel = dir ? `${dir}/part-${part}/${t.file.name}` : `part-${part}/${t.file.name}`
+      })
+    }
+
+    return targets.map((t) => ({
+      path: t.file.path,
+      name: t.file.name,
+      targetPath: basePath ? `${basePath}/${t.rel}` : t.rel,
+    }))
   }
 
   if (!connected) {

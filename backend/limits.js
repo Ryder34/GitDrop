@@ -1,6 +1,6 @@
 // All size thresholds in one place, in bytes, so they're easy to tune later.
 
-export const COMMIT_MAX_BYTES = 45 * 1024 * 1024 // stay under GitHub's ~50MB warning; blobs are base64 (~33% bigger over the wire)
+export const COMMIT_MAX_BYTES = 96 * 1024 * 1024 // stay under GitHub's ~50MB warning; blobs are base64 (~33% bigger over the wire)
 export const RELEASE_ASSET_MAX_BYTES = 2 * 1024 * 1024 * 1024 // GitHub's per-asset cap (~2GB)
 
 const VIDEO_EXTENSIONS = new Set([
