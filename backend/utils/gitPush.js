@@ -2,6 +2,9 @@ import { spawn } from 'child_process'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { withRetry, isRetryableGitError } from './retry.js'
+
+const PUSH_STALL_MS = 5 * 60 * 1000 // kill a push that prints nothing for this long
 
 function gitEnv(pairs) {
   const env = { GIT_CONFIG_COUNT: String(pairs.length) }
@@ -12,9 +15,11 @@ function gitEnv(pairs) {
   return env
 }
 
-function runGit(args, { gitDir, env = {}, input = '' } = {}) {
+function runGit(args, { gitDir, env = {}, input = '', stallMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
+      // Own process group, so a timeout can kill git and any helper it spawned.
+      detached: process.platform !== 'win32',
       env: {
         ...process.env,
         ...(gitDir ? { GIT_DIR: gitDir } : {}),
@@ -24,12 +29,52 @@ function runGit(args, { gitDir, env = {}, input = '' } = {}) {
     })
     let stdout = ''
     let stderr = ''
-    child.stdout.on('data', (d) => (stdout += d))
-    child.stderr.on('data', (d) => (stderr += d))
-    child.on('error', (err) =>
+    let stallTimer = null
+    let stalled = false
+
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer)
+        stallTimer = null
+      }
+    }
+    const killTree = () => {
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      } catch {
+        // already gone
+      }
+    }
+    const armStallTimer = () => {
+      if (!stallMs) return
+      clearStallTimer()
+      stallTimer = setTimeout(() => {
+        stalled = true
+        killTree()
+      }, stallMs)
+    }
+
+    armStallTimer()
+    child.stdout.on('data', (d) => {
+      stdout += d
+      armStallTimer()
+    })
+    child.stderr.on('data', (d) => {
+      stderr += d
+      armStallTimer()
+    })
+    child.on('error', (err) => {
+      clearStallTimer()
       reject(err.code === 'ENOENT' ? new Error('git is not installed or not on PATH') : err)
-    )
+    })
     child.on('close', (code) => {
+      clearStallTimer()
+      if (stalled) {
+        return reject(
+          new Error(`git ${args[0]} timed out after ${Math.round(stallMs / 1000)}s with no output`)
+        )
+      }
       if (code === 0) return resolve(stdout.trim())
       reject(new Error(`git ${args[0]} failed: ${stderr.trim() || `exit code ${code}`}`))
     })
@@ -40,11 +85,14 @@ function runGit(args, { gitDir, env = {}, input = '' } = {}) {
 
 // Stores `files` as blobs in a throwaway bare repo, pushes them to a temporary
 // branch on GitHub, and returns each file's blob SHA (same order as `files`).
-export async function pushBlobs({ owner, repo, token, files }) {
+export async function pushBlobs({ owner, repo, token, files, onTempBranch }) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'gitdrop-'))
   const gitDir = path.join(tmp, 'repo.git')
   const indexFile = path.join(tmp, 'index')
   const tempBranch = `gitdrop-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // Report the name before pushing so the caller can clean it up even if the
+  // push fails or is killed by the stall timeout.
+  onTempBranch?.(tempBranch)
   const basic = Buffer.from(`x-access-token:${token}`).toString('base64')
 
   const authEnv = gitEnv([
@@ -88,12 +136,16 @@ export async function pushBlobs({ owner, repo, token, files }) {
       { gitDir, env: identity }
     )
 
-    await runGit(
-      ['push', `https://github.com/${owner}/${repo}.git`, `${commitSha}:refs/heads/${tempBranch}`],
-      { gitDir, env: authEnv }
+    await withRetry(
+      () =>
+        runGit(
+          ['push', '--progress', `https://github.com/${owner}/${repo}.git`, `${commitSha}:refs/heads/${tempBranch}`],
+          { gitDir, env: authEnv, stallMs: PUSH_STALL_MS }
+        ),
+      { label: 'git push', isRetryable: isRetryableGitError }
     )
 
-    return { shas, tempBranch }
+    return { shas }
   } catch (err) {
     err.message = err.message.replaceAll(token, '***').replaceAll(basic, '***')
     throw err

@@ -14,10 +14,6 @@ export function getOrCreateJob(jobId) {
   }
   return jobEmitters.get(jobId)
 }
-export function getJobEmitter(jobId) {
-  return jobEmitters.get(jobId)
-}
-
 export function cleanupJob(jobId) {
   jobEmitters.delete(jobId)
 }
@@ -33,6 +29,10 @@ export function createTrackedStream(filePath, totalSize, onProgress) {
   })
 
   source.on('error', (err) => tracked.destroy(err))
+
+  // If the upload aborts (client disconnects, GitHub rejects), stop reading
+  // the file instead of pushing into a dead stream.
+  tracked.on('close', () => source.destroy())
 
   source.pipe(tracked)
   return tracked

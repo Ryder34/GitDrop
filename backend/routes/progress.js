@@ -15,20 +15,28 @@ router.get('/:jobId', (req, res) => {
   })
 
   const onProgress = (data) => {
+    if (res.writableEnded || res.destroyed) {
+      cleanup()
+      return
+    }
     res.write(`data: ${JSON.stringify(data)}\n\n`)
   }
   const onDone = () => {
+    cleanup()
+    if (res.writableEnded || res.destroyed) return
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`)
     res.end()
+  }
+  function cleanup() {
+    emitter.off('progress', onProgress)
+    emitter.off('done', onDone)
   }
 
   emitter.on('progress', onProgress)
   emitter.on('done', onDone)
 
-  req.on('close', () => {
-    emitter.off('progress', onProgress)
-    emitter.off('done', onDone)
-  })
+  req.on('close', cleanup)
+  res.on('close', cleanup)
 })
 
 export default router

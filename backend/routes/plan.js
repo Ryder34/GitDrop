@@ -6,6 +6,7 @@ import { readConfig } from '../config.js'
 import { gitBlobHash } from '../utils/blobHash.js'
 import { routeFile } from '../limits.js'
 import { listDirectory } from '../utils/listDir.js'
+import { assignLocations } from '../utils/layout.js'
 
 const router = express.Router()
 
@@ -47,7 +48,22 @@ router.post('/', async (req, res) => {
     }
 
     const commitResults = []
+
+    // Group by destination folder, then let layout decide flat vs part-NNN
+    const byFolder = new Map()
     for (const file of commitCandidates) {
+      const destFolder = path.dirname(file.targetPath) // '.' if no folder
+      const folderPath = destFolder === '.' ? '' : destFolder
+      if (!byFolder.has(folderPath)) byFolder.set(folderPath, [])
+      byFolder.get(folderPath).push(file)
+    }
+
+    const located = []
+    for (const [folderPath, filesInFolder] of byFolder) {
+      located.push(...(await assignLocations(filesInFolder, folderPath, getFolderListing)))
+    }
+
+    for (const file of located) {
       const destFolder = path.dirname(file.targetPath) // '.' if no folder
       const folderPath = destFolder === '.' ? '' : destFolder
       const remoteByName = await getFolderListing(folderPath)

@@ -3,7 +3,8 @@ import fs from 'fs'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
 
-import { getOrCreateJob, getJobEmitter, cleanupJob, createTrackedStream } from '../utils/progressTracker.js'
+import { getOrCreateJob, cleanupJob, createTrackedStream } from '../utils/progressTracker.js'
+import { withRetry } from '../utils/retry.js'
 
 const router = express.Router()
 const RELEASE_TAG = 'gitdrop-storage'
@@ -32,6 +33,25 @@ function findAvailableName(desiredName, existingNames) {
 
   return candidate
 }
+// A 502 during an upload can leave an empty asset in "starter" state. It never
+// finishes on its own, is safe to delete, and would block a retry by name.
+// Returns the assets that are still usable.
+async function deleteStarterAssets(octokit, owner, repo, assets) {
+  const live = []
+  for (const asset of assets) {
+    if (asset.state !== 'starter') {
+      live.push(asset)
+      continue
+    }
+    try {
+      await octokit.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id })
+    } catch (err) {
+      if (err.status !== 404) throw err
+    }
+  }
+  return live
+}
+
 // Finds the GitDrop release, creating it if it doesn't exist yet.
 async function getOrCreateRelease(octokit, owner, repo) {
   try {
@@ -70,7 +90,8 @@ router.post('/check', async (req, res) => {
 
   try {
     const release = await getOrCreateRelease(octokit, owner, repo)
-    const existingByName = new Map(release.assets.map((a) => [a.name, a]))
+    const assets = await deleteStarterAssets(octokit, owner, repo, release.assets || [])
+    const existingByName = new Map(assets.map((a) => [a.name, a]))
 
     const results = files.map((file) => {
       const sanitizedName = sanitizeAssetName(file.name)
@@ -111,7 +132,7 @@ router.post('/upload', async (req, res) => {
       repo,
       release_id: releaseId,
     })
-    const assetsArray = release?.assets || []
+    const assetsArray = await deleteStarterAssets(octokit, owner, repo, release?.assets || [])
     const existingByName = new Map(assetsArray.map((a) => [a.name, a]))
 
     const uploaded = []
@@ -120,7 +141,6 @@ router.post('/upload', async (req, res) => {
 
       let sanitizedName
       let existing
-      console.log('DEBUG file received:', { name: file.name, forceRename: file.forceRename })
       if (file.forceRename) {
         // "Keep both" was chosen — find the next actually-free name instead of guessing (1)
         sanitizedName = findAvailableName(file.name, new Set(existingByName.keys()))
@@ -146,24 +166,55 @@ router.post('/upload', async (req, res) => {
         }
       }
 
-      // Use the tracked stream so we can report real upload progress
-      const stream = emitter
-        ? createTrackedStream(file.path, stats.size, (sent, total) => {
-            emitter.emit('progress', { fileName: file.name, sent, total, percent: Math.round((sent / total) * 100) })
-          })
-        : fs.createReadStream(file.path)
+      // Use the tracked stream so we can report real upload progress.
+      // A fresh stream is needed for every attempt because a stream can't be replayed.
+      let activeStream = null
+      const makeStream = () => {
+        activeStream = emitter
+          ? createTrackedStream(file.path, stats.size, (sent, total) => {
+              emitter.emit('progress', { fileName: file.name, sent, total, percent: Math.round((sent / total) * 100) })
+            })
+          : fs.createReadStream(file.path)
+        return activeStream
+      }
 
-      const { data: asset } = await octokit.repos.uploadReleaseAsset({
-        owner,
-        repo,
-        release_id: releaseId,
-        name: sanitizedName,
-        data: stream,
-        headers: {
-          'content-type': 'application/octet-stream',
-          'content-length': stats.size,
+      // GitHub has no resumable upload API, so a retry restarts this file from zero.
+      let attempt = 0
+      const { data: asset } = await withRetry(
+        async () => {
+          if (attempt++ > 0) {
+            const { data: latest } = await octokit.repos.getRelease({ owner, repo, release_id: releaseId })
+            const finished = (latest.assets || []).find(
+              (a) => a.name === sanitizedName && a.state === 'uploaded' && a.size === stats.size
+            )
+            // The previous attempt may have finished even though its response was lost.
+            if (finished) return { data: finished }
+            await deleteStarterAssets(octokit, owner, repo, latest.assets || [])
+            if (emitter) {
+              emitter.emit('progress', { fileName: file.name, sent: 0, total: stats.size, percent: 0 })
+            }
+          }
+          try {
+            return await octokit.repos.uploadReleaseAsset({
+              owner,
+              repo,
+              release_id: releaseId,
+              name: sanitizedName,
+              data: makeStream(),
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-length': stats.size,
+              },
+            })
+          } catch (err) {
+            // Stop the old read before the retry starts its own, or it keeps
+            // pushing progress events from the previous attempt.
+            activeStream?.destroy()
+            throw err
+          }
         },
-      })
+        { attempts: 3, label: `release upload ${file.name}` }
+      )
       uploaded.push({ name: asset.name, url: asset.browser_download_url })
     }
 

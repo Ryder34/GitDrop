@@ -13,7 +13,7 @@ const allowedRoots = [
   `/run/user/${process.getuid()}/gvfs`,
 ]
 
-function isPathAllowed(resolved) {
+export function isPathAllowed(resolved) {
   return allowedRoots.some((root) => resolved === root || resolved.startsWith(root + '/'))
 }
 

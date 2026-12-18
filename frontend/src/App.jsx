@@ -1,25 +1,310 @@
-import { useEffect, useState } from 'react'
+import { cloneElement, useEffect, useId, useRef, useState } from 'react'
 import './App.css'
+import arrowUpIcon from './assets/icons/arrow-up.svg'
+import circleAlertIcon from './assets/icons/circle-alert.svg'
+import circleCheckIcon from './assets/icons/circle-check.svg'
+import downloadIcon from './assets/icons/download.svg'
+import fileTextIcon from './assets/icons/file-text.svg'
+import filmIcon from './assets/icons/film.svg'
+import folderIcon from './assets/icons/folder.svg'
+import gitBranchIcon from './assets/icons/git-branch.svg'
+import hardDriveIcon from './assets/icons/hard-drive.svg'
+import inboxIcon from './assets/icons/inbox.svg'
+import mapPinIcon from './assets/icons/map-pin.svg'
+import monitorIcon from './assets/icons/monitor.svg'
+import packageIcon from './assets/icons/package.svg'
+import plusIcon from './assets/icons/plus.svg'
+import refreshIcon from './assets/icons/refresh-cw.svg'
+import searchIcon from './assets/icons/search.svg'
+import searchXIcon from './assets/icons/search-x.svg'
+import trashIcon from './assets/icons/trash-2.svg'
+import uploadCloudIcon from './assets/icons/upload-cloud.svg'
 
-const MAX_PER_FOLDER = 900
+const icons = {
+  'arrow-up': arrowUpIcon,
+  'circle-alert': circleAlertIcon,
+  'circle-check': circleCheckIcon,
+  download: downloadIcon,
+  file: fileTextIcon,
+  film: filmIcon,
+  folder: folderIcon,
+  'git-branch': gitBranchIcon,
+  'hard-drive': hardDriveIcon,
+  inbox: inboxIcon,
+  'map-pin': mapPinIcon,
+  monitor: monitorIcon,
+  package: packageIcon,
+  plus: plusIcon,
+  refresh: refreshIcon,
+  search: searchIcon,
+  'search-x': searchXIcon,
+  trash: trashIcon,
+  upload: uploadCloudIcon,
+}
+
+// Icons are local SVGs used as CSS masks, so they inherit the current text color.
+function Icon({ name, size = 16, className = '' }) {
+  const src = icons[name]
+  if (!src) return null
+  return (
+    <span
+      className={`icon icon-${name}${className ? ` ${className}` : ''}`}
+      style={{ width: size, height: size, '--icon-src': `url("${src}")` }}
+      aria-hidden="true"
+    />
+  )
+}
+
+// One consistent error row with an optional retry action.
+function ErrorState({ message, onRetry, retryDisabled = false, className = '' }) {
+  return (
+    <div className={`state-box state-error${className ? ` ${className}` : ''}`} role="alert">
+      <span><Icon name="circle-alert" size={16} /> {message}</span>
+      {onRetry && (
+        <button onClick={onRetry} disabled={retryDisabled}>
+          <Icon name="refresh" size={14} /> Retry
+        </button>
+      )}
+    </div>
+  )
+}
+
+const backdropGlyphs = [
+  ['git-branch', 'glyph-1', 150],
+  ['folder', 'glyph-2', 92],
+  ['package', 'glyph-3', 118],
+  ['hard-drive', 'glyph-4', 82],
+  ['upload', 'glyph-5', 108],
+  ['film', 'glyph-6', 70],
+]
+
+// Faint product glyphs drifting behind the app, built from the same icon set.
+function AppBackdrop() {
+  return (
+    <div className="app-backdrop" aria-hidden="true">
+      {backdropGlyphs.map(([name, className, size]) => (
+        <span key={className} className={`glyph ${className}`}>
+          <Icon name={name} size={size} />
+        </span>
+      ))}
+    </div>
+  )
+}
+
+// A styled dropdown that matches the app's cards. The trigger keeps focus:
+// arrow keys move a highlight over the list, Enter/Space chooses, Escape closes.
+function Select({ id, value, options, onChange, placeholder = '', disabled = false, align = 'left' }) {
+  const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const rootRef = useRef(null)
+  const menuId = useId()
+  const selectedIndex = options.findIndex((option) => option.value === value)
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : null
+
+  // Close on any click outside the dropdown, or on Escape.
+  useEffect(() => {
+    if (!open) return
+    function handlePointerDown(event) {
+      if (!rootRef.current?.contains(event.target)) setOpen(false)
+    }
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open])
+
+  function openMenu() {
+    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+    setOpen(true)
+  }
+
+  function choose(option) {
+    if (!option) return
+    onChange(option.value)
+    setOpen(false)
+  }
+
+  function handleKeyDown(event) {
+    if (event.key === 'Escape') {
+      setOpen(false)
+      return
+    }
+    if (!open) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        openMenu()
+      }
+      return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setActiveIndex((index) => Math.min(options.length - 1, Math.max(0, index + step)))
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      choose(options[activeIndex])
+    } else if (event.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
+  return (
+    <div ref={rootRef} className={`custom-select${open ? ' is-open' : ''}${align === 'right' ? ' align-right' : ''}`}>
+      <button
+        type="button"
+        id={id}
+        className="custom-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? `${menuId}-${activeIndex}` : undefined}
+        disabled={disabled}
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        onKeyDown={handleKeyDown}
+      >
+        <span className={`custom-select-value${selected ? '' : ' is-placeholder'}`}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <Icon name="arrow-up" size={12} className="custom-select-chevron" />
+      </button>
+      {open && (
+        <ul id={menuId} className="custom-select-menu" role="listbox">
+          {options.map((option, index) => (
+            <li
+              key={option.value}
+              id={`${menuId}-${index}`}
+              role="option"
+              aria-selected={option.value === value}
+              className={`custom-select-option${index === activeIndex ? ' is-active' : ''}`}
+              onMouseEnter={() => setActiveIndex(index)}
+              onClick={() => choose(option)}
+            >
+              <span>{option.label}</span>
+              {option.value === value && <Icon name="circle-check" size={13} />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// Reveals a loading placeholder only after `delay` ms, then keeps it visible
+// for at least `minVisible` ms so fast local requests don't flash a skeleton.
+function useDelayedFlag(active, delay = 150, minVisible = 300) {
+  const [shown, setShown] = useState(false)
+  const shownAtRef = useRef(0)
+
+  useEffect(() => {
+    if (active) {
+      if (shown) return
+      const timer = setTimeout(() => {
+        shownAtRef.current = Date.now()
+        setShown(true)
+      }, delay)
+      return () => clearTimeout(timer)
+    }
+    if (!shown) return
+    const remaining = Math.max(0, minVisible - (Date.now() - shownAtRef.current))
+    const timer = setTimeout(() => setShown(false), remaining)
+    return () => clearTimeout(timer)
+  }, [active, shown, delay, minVisible])
+
+  return shown
+}
+
+// Keeps a conditionally rendered element mounted briefly after `when` turns
+// false, adding `is-closing` so CSS can play an exit animation.
+function Presence({ when, children, duration = 170 }) {
+  const [phase, setPhase] = useState(when ? 'open' : 'closed')
+  const lastChildren = useRef(children)
+
+  useEffect(() => {
+    if (when && phase === 'open') lastChildren.current = children
+  })
+
+  let currentPhase = phase
+  if (when && phase !== 'open') {
+    setPhase('open')
+    currentPhase = 'open'
+  } else if (!when && phase === 'open') {
+    setPhase('closing')
+    currentPhase = 'closing'
+  }
+
+  useEffect(() => {
+    if (phase !== 'closing') return
+    const timer = setTimeout(() => setPhase('closed'), duration)
+    return () => clearTimeout(timer)
+  }, [phase, duration])
+
+  if (currentPhase === 'closed') return null
+  // Reading the saved render only while closing is intentional and safe.
+  /* eslint-disable react-hooks/refs */
+  const child = when ? children : lastChildren.current
+  if (!child) return null
+  return cloneElement(child, {
+    className: `${child.props.className || ''}${currentPhase === 'closing' ? ' is-closing' : ''}`.trim(),
+  })
+  /* eslint-enable react-hooks/refs */
+}
+
+// One reusable placeholder. Row rows match .file-list li dimensions.
+function Skeleton({ variant = 'text', rows = 1, width }) {
+  if (variant === 'row' || variant === 'folder-row') {
+    const simple = variant === 'folder-row'
+    return Array.from({ length: rows }, (_, i) => (
+      <li key={i} className="skeleton-row" aria-hidden="true">
+        <span className="skeleton-row-left">
+          <span className="skeleton skeleton-block" />
+          <span className="skeleton skeleton-bar" style={{ width: `${45 + ((i * 11) % 25)}%` }} />
+          {!simple && <span className="skeleton skeleton-size" />}
+        </span>
+        {!simple && <span className="skeleton skeleton-button" />}
+      </li>
+    ))
+  }
+  if (variant === 'select') {
+    return <span className="skeleton skeleton-select" style={width ? { width } : undefined} aria-hidden="true" />
+  }
+  return <span className="skeleton skeleton-line" style={width ? { width } : undefined} aria-hidden="true" />
+}
 
 function App() {
   const [connected, setConnected] = useState(false)
+  const [authLoading, setAuthLoading] = useState(true)
   const [username, setUsername] = useState('')
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
+  const [connecting, setConnecting] = useState(false)
   const [repos, setRepos] = useState([])
+  const [reposLoading, setReposLoading] = useState(true)
+  const [reposError, setReposError] = useState('')
+  const [reposReload, setReposReload] = useState(0)
   const [selectedRepo, setSelectedRepo] = useState('')
   const [newFolderName, setNewFolderName] = useState('')
 
   const [currentPath, setCurrentPath] = useState('')   // '' means repo root
   const [folders, setFolders] = useState([])
+  const [foldersLoading, setFoldersLoading] = useState(false)
+  const [foldersError, setFoldersError] = useState('')
+  const [foldersReload, setFoldersReload] = useState(0)
   const [branch, setBranch] = useState('')
 
   const [browsing, setBrowsing] = useState(false)
   const [browsePath, setBrowsePath] = useState('')
   const [browseItems, setBrowseItems] = useState([])
+  const [browseLoading, setBrowseLoading] = useState(false)
+  const [browseError, setBrowseError] = useState('')
+  const [browseRetryPath, setBrowseRetryPath] = useState('')
   const [selectedFiles, setSelectedFiles] = useState([])
+  const [walkingFolderPath, setWalkingFolderPath] = useState(null)
+  const [walkError, setWalkError] = useState(null) // { item, message }
 
   const [uploading, setUploading] = useState(false)
   const [uploadResult, setUploadResult] = useState(null)
@@ -36,19 +321,32 @@ function App() {
   const [creatingRepo, setCreatingRepo] = useState(false)
   const [newRepoError, setNewRepoError] = useState('')
   const [branches, setBranches] = useState([])
+  const [branchesLoading, setBranchesLoading] = useState(false)
+  const [branchesError, setBranchesError] = useState('')
+  const [branchesReload, setBranchesReload] = useState(0)
 
   const [releaseId, setReleaseId] = useState(null)
   const [releaseAssets, setReleaseAssets] = useState([])
+  const [releaseLoading, setReleaseLoading] = useState(false)
+  const [releaseError, setReleaseError] = useState('')
 
   const [activeTab, setActiveTab] = useState('upload') // 'upload' | 'browse'
   const [remotePath, setRemotePath] = useState('')
   const [remoteEntries, setRemoteEntries] = useState([])
+  const [remoteLoading, setRemoteLoading] = useState(false)
+  const [remoteLoaded, setRemoteLoaded] = useState(false)
+  const [remoteError, setRemoteError] = useState('')
+  const [remoteRetryPath, setRemoteRetryPath] = useState('')
+  const [remoteAction, setRemoteAction] = useState(null) // { key, label } while a download/delete runs
   const [downloadTarget, setDownloadTarget] = useState('')
-  const [downloadStatus, setDownloadStatus] = useState('')
+  const [downloadStatus, setDownloadStatus] = useState(null) // { ok, message }
 
   const [pickingFolder, setPickingFolder] = useState(false)
   const [pickerPath, setPickerPath] = useState('')
   const [pickerItems, setPickerItems] = useState([])
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [pickerError, setPickerError] = useState('')
+  const [pickerRetryPath, setPickerRetryPath] = useState('')
 
   const [releaseUploadProgress, setReleaseUploadProgress] = useState(null) // { fileName, percent, sent, total }
   const [uploadedCount, setUploadedCount] = useState(0)
@@ -67,59 +365,190 @@ function App() {
   const [newBranchName, setNewBranchName] = useState('')
   const [creatingBranch, setCreatingBranch] = useState(false)
 
+  const remoteReqRef = useRef(0)
+  const releaseReqRef = useRef(0)
+  const toastTimerRef = useRef(null)
+  const toastIdRef = useRef(0)
+  const modalRef = useRef(null)
+  const modalReturnFocusRef = useRef(null)
+
+  const authShown = useDelayedFlag(authLoading)
+  const reposShown = useDelayedFlag(connected && reposLoading)
+  const branchesShown = useDelayedFlag(!!selectedRepo && branchesLoading)
+  const foldersShown = useDelayedFlag(!!selectedRepo && (branchesLoading || foldersLoading))
+  const browseShown = useDelayedFlag(browsing && browseLoading)
+  const pickerShown = useDelayedFlag(pickingFolder && pickerLoading)
+  const remotePending = remoteLoading || (activeTab === 'browse' && !!selectedRepo && branchesLoading)
+  const releasePending = releaseLoading || (activeTab === 'browse' && !!selectedRepo && branchesLoading)
+  const remoteShown = useDelayedFlag(remotePending)
+  const releaseShown = useDelayedFlag(releasePending)
+  const checkShown = useDelayedFlag(checking)
+
   useEffect(() => {
     fetch('/api/auth/status')
       .then((res) => res.json())
       .then((data) => {
-        setConnected(data.connected)
+        setConnected(Boolean(data.connected))
         if (data.username) setUsername(data.username)
       })
+      .catch(() => setConnected(false))
+      .finally(() => setAuthLoading(false))
   }, [])
+
+  // Focus the confirm dialog, trap Tab inside it, close on Escape, and restore focus.
+  useEffect(() => {
+    if (!confirmDialog) return
+    const box = modalRef.current
+    if (!box) return
+    modalReturnFocusRef.current = document.activeElement
+    const getFocusable = () =>
+      [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+        (el) => !el.disabled
+      )
+    getFocusable()[0]?.focus()
+
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setConfirmDialog(null)
+        return
+      }
+      if (event.key !== 'Tab') return
+      const items = getFocusable()
+      if (items.length === 0) {
+        event.preventDefault()
+        return
+      }
+      const first = items[0]
+      const last = items[items.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      modalReturnFocusRef.current?.focus?.()
+    }
+  }, [confirmDialog])
 
   useEffect(() => {
     if (!connected) return
-    fetch('/api/repos')
-      .then((res) => res.json())
-      .then(setRepos)
-  }, [connected])
+    let cancelled = false
+    async function load() {
+      setReposLoading(true)
+      setReposError('')
+      try {
+        const res = await fetch('/api/repos')
+        const data = await res.json()
+        if (cancelled) return
+        if (!res.ok || !Array.isArray(data)) {
+          setRepos([])
+          setReposError(data.error || 'Could not load repositories')
+        } else {
+          setRepos(data)
+        }
+      } catch {
+        if (!cancelled) {
+          setRepos([])
+          setReposError('Could not reach the server')
+        }
+      } finally {
+        if (!cancelled) setReposLoading(false)
+      }
+    }
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [connected, reposReload])
 
   // Whenever the selected repo, path, or branch changes, fetch that folder level
   useEffect(() => {
-    if (!selectedRepo || !branch) {
-      setFolders([])
-      return
+    if (!selectedRepo || !branch) return
+    let cancelled = false
+    async function load() {
+      setFoldersLoading(true)
+      setFoldersError('')
+      try {
+        const [owner, repo] = selectedRepo.split('/')
+        const params = new URLSearchParams({ path: currentPath, branch })
+        const res = await fetch(`/api/tree/${owner}/${repo}?${params}`)
+        const data = await res.json()
+        if (cancelled) return
+        if (!res.ok || !Array.isArray(data.folders)) {
+          setFolders([])
+          setFoldersError(data.error || 'Could not load folders')
+        } else {
+          setFolders(data.folders)
+        }
+      } catch {
+        if (!cancelled) {
+          setFolders([])
+          setFoldersError('Could not reach the server')
+        }
+      } finally {
+        if (!cancelled) setFoldersLoading(false)
+      }
     }
-    const [owner, repo] = selectedRepo.split('/')
-    const params = new URLSearchParams({ path: currentPath, branch })
-
-    fetch(`/api/tree/${owner}/${repo}?${params}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setFolders(data.folders)
-      })
-  }, [selectedRepo, currentPath, branch])
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedRepo, currentPath, branch, foldersReload])
 
   // Whenever the selected repo changes, fetch its branch list
   useEffect(() => {
-    if (!selectedRepo) {
-      setBranches([])
-      return
-    }
-    const [owner, repo] = selectedRepo.split('/')
-
-    fetch(`/api/repos/${owner}/${repo}/branches`)
-      .then((res) => res.json())
-      .then((data) => {
+    if (!selectedRepo) return
+    let cancelled = false
+    async function load() {
+      setBranchesLoading(true)
+      setBranchesError('')
+      try {
+        const [owner, repo] = selectedRepo.split('/')
+        const res = await fetch(`/api/repos/${owner}/${repo}/branches`)
+        const data = await res.json()
+        if (cancelled) return
+        if (!res.ok || !Array.isArray(data.branches)) {
+          setBranches([])
+          setBranch('')
+          setFoldersLoading(false)
+          setBranchesError(data.error || 'Could not load branches')
+          return
+        }
+        const nextBranch = data.defaultBranch || ''
         setBranches(data.branches)
-        setBranch(data.defaultBranch)
-      })
-  }, [selectedRepo])
+        setFoldersLoading(Boolean(nextBranch))
+        setBranch(nextBranch)
+      } catch {
+        if (!cancelled) {
+          setBranches([])
+          setBranch('')
+          setFoldersLoading(false)
+          setBranchesError('Could not reach the server')
+        }
+      } finally {
+        if (!cancelled) setBranchesLoading(false)
+      }
+    }
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedRepo, branchesReload])
 
   useEffect(() => {
     if (activeTab === 'browse' && selectedRepo && branch) {
       loadRemotePath('')
       loadReleaseAssets()
     }
+    // Reload only when the tab, repo, or branch changes; the functions read current state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, selectedRepo, branch])
 
   // Pre-fill the download target with the Downloads folder on load
@@ -130,25 +559,33 @@ function App() {
   }, [])
 
   function showToast(message, type = 'success') {
-    setToast({ message, type })
-    setTimeout(() => setToast(null), 3000)
+    clearTimeout(toastTimerRef.current)
+    setToast({ id: ++toastIdRef.current, message, type })
+    toastTimerRef.current = setTimeout(() => setToast(null), 3000)
   }
   
   async function handleConnect(e) {
     e.preventDefault()
     setError('')
-    const res = await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    })
-    const data = await res.json()
-    if (res.ok) {
-      setConnected(true)
-      setUsername(data.username)
-      showToast(`Connected as ${data.username}`)
-    } else {
-      setError(data.error)
+    setConnecting(true)
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      })
+      const data = await res.json()
+      if (res.ok) {
+        setConnected(true)
+        setUsername(data.username)
+        showToast(`Connected as ${data.username}`)
+      } else {
+        setError(data.error)
+      }
+    } catch {
+      setError('Could not reach the server')
+    } finally {
+      setConnecting(false)
     }
   }
 
@@ -157,82 +594,89 @@ function App() {
 
     setChecking(true)
     setUploadResult(null)
+    setConflicts(null)
 
     const [owner, repo] = selectedRepo.split('/')
 
-    const planRes = await fetch('/api/plan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        owner,
-        repo,
-        branch,
-        files: buildTargetPaths(selectedFiles, currentPath),
-      }),
-    })
-    const planData = await planRes.json()
-
-    if (!planRes.ok) {
-      setChecking(false)
-      if (planRes.status === 404) {
-        setRepos((prev) => prev.filter((r) => r.fullName !== selectedRepo))
-        setSelectedRepo('')
-      }
-      setUploadResult({ success: false, error: planData.error || 'Failed to check for conflicts' })
-      return
-    }
-
-    const releasePendingFiles = planData.results.filter((r) => r.status === 'release-pending')
-    let releaseResults = []
-    let newReleaseId = null
-
-    if (releasePendingFiles.length > 0) {
-      const releaseRes = await fetch('/api/release/check', {
+    try {
+      const planRes = await fetch('/api/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           owner,
           repo,
-          files: releasePendingFiles.map((f) => ({ name: f.name })),
+          branch,
+          files: buildTargetPaths(selectedFiles, currentPath),
         }),
       })
-      const releaseData = await releaseRes.json()
-      setChecking(false)
+      const planData = await planRes.json()
 
-      if (!releaseRes.ok) {
-        setUploadResult({ success: false, error: releaseData.error || 'Failed to check release assets' })
+      if (!planRes.ok) {
+        if (planRes.status === 404) {
+          setRepos((prev) => prev.filter((r) => r.fullName !== selectedRepo))
+          setSelectedRepo('')
+          setBranchesLoading(false)
+          setFoldersLoading(false)
+        }
+        setUploadResult({ success: false, error: planData.error || 'Failed to check for conflicts' })
         return
       }
 
-      newReleaseId = releaseData.releaseId
-      const releaseStatusByName = new Map(releaseData.results.map((r) => [r.name, r.status]))
-      releaseResults = releasePendingFiles.map((f) => ({
-        ...f,
-        status: releaseStatusByName.get(f.name),
-      }))
-    } else {
+      const releasePendingFiles = planData.results.filter((r) => r.status === 'release-pending')
+      let releaseResults = []
+      let newReleaseId = null
+
+      if (releasePendingFiles.length > 0) {
+        const releaseRes = await fetch('/api/release/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            owner,
+            repo,
+            files: releasePendingFiles.map((f) => ({ name: f.name })),
+          }),
+        })
+        const releaseData = await releaseRes.json()
+
+        if (!releaseRes.ok) {
+          setUploadResult({ success: false, error: releaseData.error || 'Failed to check release assets' })
+          return
+        }
+
+        newReleaseId = releaseData.releaseId
+        const releaseStatusByName = new Map(releaseData.results.map((r) => [r.name, r.status]))
+        releaseResults = releasePendingFiles.map((f) => ({
+          ...f,
+          status: releaseStatusByName.get(f.name),
+        }))
+      }
+
+      const nonReleaseResults = planData.results.filter((r) => r.status !== 'release-pending')
+      const combined = [...nonReleaseResults, ...releaseResults]
+
+      setReleaseId(newReleaseId)
+
+      const blockedFiles = combined.filter((r) => r.status === 'blocked')
+      const hasConflicts = combined.some((r) => r.status === 'conflict' || r.status === 'name-clash-folder')
+
+      if (blockedFiles.length > 0 || hasConflicts) {
+        setConflicts(combined)
+      } else {
+        const filesToUpload = combined.filter((r) => r.status === 'new')
+        runUpload(filesToUpload, newReleaseId)
+      }
+    } catch {
+      setUploadResult({ success: false, error: 'Could not reach the server' })
+    } finally {
       setChecking(false)
-    }
-
-    const nonReleaseResults = planData.results.filter((r) => r.status !== 'release-pending')
-    const combined = [...nonReleaseResults, ...releaseResults]
-
-    setReleaseId(newReleaseId)
-
-    const blockedFiles = combined.filter((r) => r.status === 'blocked')
-    const hasConflicts = combined.some((r) => r.status === 'conflict' || r.status === 'name-clash-folder')
-
-    if (blockedFiles.length > 0 || hasConflicts) {
-      setConflicts(combined)
-    } else {
-      const filesToUpload = combined.filter((r) => r.status === 'new')
-      runUpload(filesToUpload,newReleaseId)
     }
   }
 
-  async function runUpload(filesToUpload,releaseIdOverride) {
+  async function runUpload(filesToUpload, releaseIdOverride) {
     if (filesToUpload.length === 0) {
       setUploadResult({ success: true, url: null, skipped: true })
+      setConflicts(null)
+      setSelectedFiles([])
       return
     }
 
@@ -248,80 +692,86 @@ function App() {
 
     const results = { commitUrl: null, releaseUrl: null, errors: [] }
 
-    if (commitFiles.length > 0) {
-      setUploadProgress(`Committing ${commitFiles.length} file(s)...`)
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          owner,
-          repo,
-          branch,
-          files: commitFiles.map((f) => ({ path: f.path, targetPath: f.targetPath })),
-        }),
-      })
-      const data = await res.json()
-      if (res.ok) {
-        results.commitUrl = data.commitUrl
-        setUploadedCount((prev) => prev + commitFiles.length)
-      } else {
-        results.errors.push(`Commit failed: ${data.error}`)
-      }
-    }
-
-    if (releaseFiles.length > 0) {
-      for (let i = 0; i < releaseFiles.length; i++) {
-        const file = releaseFiles[i]
-        setUploadProgress(`Uploading ${file.name} (${i + 1}/${releaseFiles.length})...`)
-        setReleaseUploadProgress({ fileName: file.name, percent: 0, sent: 0, total: file.size })
-
-        const jobId = generateJobId()
-
-        // Connect to the progress stream before starting the upload, so we don't miss early events
-        const eventSource = new EventSource(`/api/progress/${jobId}`)
-        eventSource.onmessage = (event) => {
-          const data = JSON.parse(event.data)
-          if (data.done) {
-            eventSource.close()
-            return
-          }
-          setReleaseUploadProgress(data)
-        }
-        eventSource.onerror = () => {
-          eventSource.close()
-        }
-
-        const res = await fetch('/api/release/upload', {
+    try {
+      if (commitFiles.length > 0) {
+        setUploadProgress(`Committing ${commitFiles.length} file(s)...`)
+        const res = await fetch('/api/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             owner,
             repo,
-            releaseId: releaseIdOverride ?? releaseId,
-            files: [{ path: file.path, name: file.name, forceRename: file.forceRename }],
-            jobId,
+            branch,
+            files: commitFiles.map((f) => ({ path: f.path, targetPath: f.targetPath })),
           }),
         })
         const data = await res.json()
-
-        eventSource.close() // make sure it's closed even if 'done' event was missed
-
         if (res.ok) {
-          results.releaseUrl = data.releaseUrl
-          setUploadedCount((prev) => prev + 1)
+          results.commitUrl = data.commitUrl
+          setUploadedCount((prev) => prev + commitFiles.length)
         } else {
-          results.errors.push(`${file.name} failed: ${data.error}`)
+          results.errors.push(`Commit failed: ${data.error}`)
         }
       }
+
+      if (releaseFiles.length > 0) {
+        for (let i = 0; i < releaseFiles.length; i++) {
+          const file = releaseFiles[i]
+          setUploadProgress(`Uploading ${file.name} (${i + 1}/${releaseFiles.length})...`)
+          setReleaseUploadProgress({ fileName: file.name, percent: 0, sent: 0, total: file.size })
+
+          const jobId = generateJobId()
+
+          // Connect to the progress stream before starting the upload, so we don't miss early events
+          const eventSource = new EventSource(`/api/progress/${jobId}`)
+          try {
+            eventSource.onmessage = (event) => {
+              const data = JSON.parse(event.data)
+              if (data.done) {
+                eventSource.close()
+                return
+              }
+              setReleaseUploadProgress(data)
+            }
+            eventSource.onerror = () => {
+              eventSource.close()
+            }
+
+            const res = await fetch('/api/release/upload', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                owner,
+                repo,
+                releaseId: releaseIdOverride ?? releaseId,
+                files: [{ path: file.path, name: file.name, forceRename: file.forceRename }],
+                jobId,
+              }),
+            })
+            const data = await res.json()
+
+            if (res.ok) {
+              results.releaseUrl = data.releaseUrl
+              setUploadedCount((prev) => prev + 1)
+            } else {
+              results.errors.push(`${file.name} failed: ${data.error}`)
+            }
+          } finally {
+            eventSource.close() // close even when the request throws
+          }
+        }
+      }
+    } catch {
+      results.errors.push('Could not reach the server')
+    } finally {
+      setReleaseUploadProgress(null)
+      setUploading(false)
+      setUploadProgress('')
+      setConflicts(null)
+      setDecisions({})
+      setUploadedCount(0)
+      setTotalToUpload(0)
     }
-    setReleaseUploadProgress(null)
-
-    setUploading(false)
-    setUploadProgress('')
-    setConflicts(null)
-
-    setUploadedCount(0)
-    setTotalToUpload(0)
 
     if (results.errors.length > 0) {
       setUploadResult({ success: false, error: results.errors.join('; ') })
@@ -329,8 +779,8 @@ function App() {
     } else {
       setUploadResult({ success: true, commitUrl: results.commitUrl, releaseUrl: results.releaseUrl })
       showToast(`Uploaded ${filesToUpload.length} file(s) successfully`)
+      setSelectedFiles([])
     }
-    setSelectedFiles([])
   }
 
   function resolveConflictsAndUpload() {
@@ -374,6 +824,24 @@ function App() {
     setSelectedRepo(fullName)
     setCurrentPath('')
     setBranch('')
+    setFolders([])
+    setFoldersError('')
+    setBranches([])
+    setBranchesError('')
+    setBranchesLoading(Boolean(fullName))
+    setFoldersLoading(Boolean(fullName))
+    remoteReqRef.current += 1
+    releaseReqRef.current += 1
+    setRemoteLoading(false)
+    setReleaseLoading(false)
+    setRemotePath('')
+    setRemoteEntries([])
+    setRemoteLoaded(false)
+    setRemoteError('')
+    setReleaseAssets([])
+    setReleaseError('')
+    setSelectedRemoteFiles([])
+    setDownloadStatus(null)
   }
 
   async function handleCreateRepo(e) {
@@ -420,6 +888,7 @@ function App() {
 
     if (res.ok) {
       setBranches((prev) => [...prev, data.name])
+      setFoldersLoading(true)
       setBranch(data.name)
       setShowNewBranchForm(false)
       setNewBranchName('')
@@ -432,29 +901,42 @@ function App() {
   function goUp() {
     const parts = currentPath.split('/').filter(Boolean)
     parts.pop()
+    setFoldersLoading(true)
     setCurrentPath(parts.join('/'))
   }
 
   function openBrowser() {
+    setWalkError(null)
     setBrowsing(true)
     loadBrowsePath('')
   }
 
-  function loadBrowsePath(targetPath) {
-    const params = new URLSearchParams()
-    if (targetPath) params.set('path', targetPath)
-
-    fetch(`/api/fs/list?${params}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (!data.items) {
-          showToast(data.error || 'Cannot browse that location', 'error')
-          return
-        }
-        setBrowsePath(data.path)
-        setBrowseItems(data.items)
-        setBrowseSearchTerm('')
-      })
+  async function loadBrowsePath(targetPath) {
+    setBrowseLoading(true)
+    setBrowseError('')
+    setWalkError(null)
+    setBrowseRetryPath(targetPath)
+    try {
+      const params = new URLSearchParams()
+      if (targetPath) params.set('path', targetPath)
+      const res = await fetch(`/api/fs/list?${params}`)
+      const data = await res.json()
+      if (!res.ok || !Array.isArray(data.items)) {
+        setBrowsePath(targetPath)
+        setBrowseItems([])
+        setBrowseError(data.error || 'Cannot browse that location')
+        return
+      }
+      setBrowsePath(data.path)
+      setBrowseItems(data.items)
+      setBrowseSearchTerm('')
+    } catch {
+      setBrowsePath(targetPath)
+      setBrowseItems([])
+      setBrowseError('Could not reach the server')
+    } finally {
+      setBrowseLoading(false)
+    }
   }
 
   function browseUp() {
@@ -464,6 +946,7 @@ function App() {
   }
 
   function toggleFileSelect(item) {
+    setUploadResult(null)
     const exists = selectedFiles.find((f) => f.path === item.path)
     setSelectedFiles((prev) => {
       if (exists) {
@@ -476,18 +959,40 @@ function App() {
     }
   }
 
-  function loadRemotePath(path) {
+  async function loadRemotePath(path) {
     if (!selectedRepo || !branch) return
     const [owner, repo] = selectedRepo.split('/')
     const params = new URLSearchParams({ path, branch })
+    const reqId = ++remoteReqRef.current
 
-    fetch(`/api/browse/${owner}/${repo}?${params}`)
-      .then((res) => res.json())
-      .then((data) => {
+    setRemoteLoading(true)
+    setRemoteLoaded(false)
+    setRemoteError('')
+    setRemoteRetryPath(path)
+    try {
+      const res = await fetch(`/api/browse/${owner}/${repo}?${params}`)
+      const data = await res.json()
+      if (reqId !== remoteReqRef.current) return
+      setRemotePath(path)
+      if (!res.ok || !Array.isArray(data.entries)) {
+        setRemoteEntries([])
+        setRemoteError(data.error || 'Could not load this folder')
+        return
+      }
+      setRemoteEntries(data.entries)
+      setRemoteSearchTerm('')
+    } catch {
+      if (reqId === remoteReqRef.current) {
         setRemotePath(path)
-        setRemoteEntries(data.entries)
-        setRemoteSearchTerm('')
-      })
+        setRemoteEntries([])
+        setRemoteError('Could not reach the server')
+      }
+    } finally {
+      if (reqId === remoteReqRef.current) {
+        setRemoteLoaded(true)
+        setRemoteLoading(false)
+      }
+    }
   }
 
   function remoteUp() {
@@ -496,8 +1001,7 @@ function App() {
     loadRemotePath(parts.join('/'))
   }
 
-  async function handleDownload(entry) {
-    setDownloadStatus(`Downloading ${entry.name}...`)
+  async function downloadRemoteFile(entry) {
     const [owner, repo] = selectedRepo.split('/')
     const params = new URLSearchParams({
       path: entry.path,
@@ -505,85 +1009,142 @@ function App() {
       saveTo: downloadTarget,
     })
 
-    const res = await fetch(`/api/browse/${owner}/${repo}/download?${params}`)
-    const data = await res.json()
-
-    if (res.ok) {
-      setDownloadStatus(`Saved to ${data.savedTo}`)
-      showToast(`Downloaded "${entry.name}"`)
-    } else {
-      setDownloadStatus(`Failed: ${data.error}`)
-      showToast(`Download failed: ${data.error}`, 'error')
+    try {
+      const res = await fetch(`/api/browse/${owner}/${repo}/download?${params}`)
+      const data = await res.json()
+      if (!res.ok) return { ok: false, error: data.error || 'Download failed' }
+      return { ok: true, savedTo: data.savedTo }
+    } catch {
+      return { ok: false, error: 'Could not reach the server' }
     }
   }
 
-  function openFolderPicker() {
+  async function handleDownload(entry) {
+    setRemoteAction({ key: `download:${entry.path}`, label: `Downloading "${entry.name}"...` })
+    setDownloadStatus(null)
+    const result = await downloadRemoteFile(entry)
+    if (result.ok) {
+      setDownloadStatus({ ok: true, message: `Saved to ${result.savedTo}` })
+      showToast(`Downloaded "${entry.name}"`)
+    } else {
+      setDownloadStatus({ ok: false, message: `Failed: ${result.error}` })
+      showToast(`Download failed: ${result.error}`, 'error')
+    }
+    setRemoteAction(null)
+  }
+
+  async function openFolderPicker() {
     setPickingFolder(true)
-    fetch('/api/fs/defaults')
-      .then((res) => res.json())
-      .then((data) => loadPickerPath(data.downloads))
+    setPickerLoading(true)
+    setPickerError('')
+    try {
+      const res = await fetch('/api/fs/defaults')
+      const data = await res.json()
+      await loadPickerPath(data.downloads || '')
+    } catch {
+      setPickerRetryPath('')
+      setPickerError('Could not reach the server')
+      setPickerLoading(false)
+    }
   }
 
   function generateJobId() {
     return `job-${Date.now()}-${Math.random().toString(36).slice(2)}`
   }
 
-  function loadReleaseAssets() {
+  async function loadReleaseAssets() {
     if (!selectedRepo) return
     const [owner, repo] = selectedRepo.split('/')
-    fetch(`/api/release/${owner}/${repo}`)
-      .then((res) => res.json())
-      .then((data) => setReleaseAssets(data.assets || []))
+    const reqId = ++releaseReqRef.current
+
+    setReleaseLoading(true)
+    setReleaseError('')
+    try {
+      const res = await fetch(`/api/release/${owner}/${repo}`)
+      const data = await res.json()
+      if (reqId !== releaseReqRef.current) return
+      if (!res.ok || !Array.isArray(data.assets)) {
+        setReleaseAssets([])
+        setReleaseError(data.error || 'Could not load release files')
+        return
+      }
+      setReleaseAssets(data.assets)
+    } catch {
+      if (reqId === releaseReqRef.current) {
+        setReleaseAssets([])
+        setReleaseError('Could not reach the server')
+      }
+    } finally {
+      if (reqId === releaseReqRef.current) setReleaseLoading(false)
+    }
   }
 
   async function selectFolder(item) {
-    const params = new URLSearchParams({ path: item.path })
-    const res = await fetch(`/api/fs/walk?${params}`)
-    const data = await res.json()
+    setWalkingFolderPath(item.path)
+    setWalkError(null)
+    setUploadResult(null)
+    try {
+      const params = new URLSearchParams({ path: item.path })
+      const res = await fetch(`/api/fs/walk?${params}`)
+      const data = await res.json()
 
-    if (!res.ok) {
-      alert(data.error || 'Failed to read folder')
-      return
-    }
+      if (!res.ok) {
+        setWalkError({ item, message: data.error || 'Failed to read folder' })
+        return
+      }
 
-    // console.log('DEBUG walk result:', data.fileCount, data.files.length, data.rootName)
+      // Add every file in the folder to the queue, tagged with which folder it came from
+      // so we know to preserve the nested structure when uploading
+      const folderFiles = data.files.map((f) => ({
+        path: f.path,
+        name: f.name,
+        size: f.size,
+        relativePath: f.relativePath,
+        folderRoot: data.rootName,
+      }))
 
-    // Add every file in the folder to the queue, tagged with which folder it came from
-    // so we know to preserve the nested structure when uploading
-    const folderFiles = data.files.map((f) => ({
-      path: f.path,
-      name: f.name,
-      size: f.size,
-      relativePath: f.relativePath,
-      folderRoot: data.rootName,
-    }))
-
-    let addedCount = 0
-    setSelectedFiles((prev) => {
-      const existingPaths = new Set(prev.map((f) => f.path))
+      const existingPaths = new Set(selectedFiles.map((f) => f.path))
       const newOnes = folderFiles.filter((f) => !existingPaths.has(f.path))
-      addedCount = newOnes.length
-      return [...prev, ...newOnes]
-    })
-    
-    // showToast(`Added ${addedCount} file(s) from "${data.rootName}"`)
-    if (addedCount === 0) {
-      showToast(`All files from "${data.rootName}" are unchanged`)
-    } else {
-      showToast(`Added ${addedCount} file(s) from "${data.rootName}"`)
+      setSelectedFiles((prev) => {
+        const prevPaths = new Set(prev.map((f) => f.path))
+        return [...prev, ...newOnes.filter((f) => !prevPaths.has(f.path))]
+      })
+
+      const addedCount = newOnes.length
+      if (addedCount === 0) {
+        showToast(`All files from "${data.rootName}" are unchanged`)
+      } else {
+        showToast(`Added ${addedCount} file(s) from "${data.rootName}"`)
+      }
+    } catch {
+      setWalkError({ item, message: 'Could not reach the server' })
+    } finally {
+      setWalkingFolderPath(null)
     }
   }
 
-  function loadPickerPath(targetPath) {
-    const params = new URLSearchParams()
-    if (targetPath) params.set('path', targetPath)
-
-    fetch(`/api/fs/list?${params}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setPickerPath(data.path)
-        setPickerItems(data.items.filter((i) => i.isDir))
-      })
+  async function loadPickerPath(targetPath) {
+    setPickerLoading(true)
+    setPickerError('')
+    setPickerRetryPath(targetPath)
+    try {
+      const params = new URLSearchParams()
+      if (targetPath) params.set('path', targetPath)
+      const res = await fetch(`/api/fs/list?${params}`)
+      const data = await res.json()
+      if (!res.ok || !Array.isArray(data.items)) {
+        setPickerItems([])
+        setPickerError(data.error || 'Cannot open that folder')
+        return
+      }
+      setPickerPath(data.path)
+      setPickerItems(data.items.filter((i) => i.isDir))
+    } catch {
+      setPickerItems([])
+      setPickerError('Could not reach the server')
+    } finally {
+      setPickerLoading(false)
+    }
   }
 
   function pickerUp() {
@@ -602,397 +1163,764 @@ function App() {
     setConfirmDialog({ message, onConfirm })
   }
 
-  async function deleteRepoFile(entry) {
+  async function removeRepoFile(entry) {
     const [owner, repo] = selectedRepo.split('/')
     const params = new URLSearchParams({ path: entry.path, branch })
 
-    const res = await fetch(`/api/browse/${owner}/${repo}?${params}`, { method: 'DELETE' })
-    const data = await res.json()
-
-    if (res.ok) {
-      loadRemotePath(remotePath) // refresh the current folder listing
-      showToast(`Deleted "${entry.name}"`)
-    } else {
-      showToast(`Failed to delete "${entry.name}": ${data.error}`, 'error')
+    try {
+      const res = await fetch(`/api/browse/${owner}/${repo}?${params}`, { method: 'DELETE' })
+      const data = await res.json()
+      if (!res.ok) return { ok: false, error: data.error || 'Delete failed' }
+      return { ok: true }
+    } catch {
+      return { ok: false, error: 'Could not reach the server' }
     }
   }
 
-  async function deleteReleaseAsset(asset) {
+  async function removeReleaseAsset(asset) {
     const [owner, repo] = selectedRepo.split('/')
 
-    const res = await fetch(`/api/release/${owner}/${repo}/asset/${asset.id}`, { method: 'DELETE' })
-    const data = await res.json()
-
-    if (res.ok) {
-      loadReleaseAssets() // refresh the release list
-      showToast(`Deleted "${asset.name}"`)
-    } else {
-      showToast(`Failed to delete "${asset.name}": ${data.error}`, 'error')
+    try {
+      const res = await fetch(`/api/release/${owner}/${repo}/asset/${asset.id}`, { method: 'DELETE' })
+      const data = await res.json()
+      if (!res.ok) return { ok: false, error: data.error || 'Delete failed' }
+      return { ok: true }
+    } catch {
+      return { ok: false, error: 'Could not reach the server' }
     }
+  }
+
+  async function deleteRepoFile(entry) {
+    setRemoteAction({ key: `delete:${entry.path}`, label: `Deleting "${entry.name}"...` })
+    const result = await removeRepoFile(entry)
+    if (result.ok) {
+      showToast(`Deleted "${entry.name}"`)
+      await loadRemotePath(remotePath) // refresh the current folder listing
+    } else {
+      showToast(`Failed to delete "${entry.name}": ${result.error}`, 'error')
+    }
+    setRemoteAction(null)
+  }
+
+  async function deleteReleaseAsset(asset) {
+    setRemoteAction({ key: `delete-release:${asset.id}`, label: `Deleting "${asset.name}"...` })
+    const result = await removeReleaseAsset(asset)
+    if (result.ok) {
+      showToast(`Deleted "${asset.name}"`)
+      await loadReleaseAssets() // refresh the release list
+    } else {
+      showToast(`Failed to delete "${asset.name}": ${result.error}`, 'error')
+    }
+    setRemoteAction(null)
   }
 
   function clearQueue() {
     askToDelete(`Clear all ${selectedFiles.length} file(s) from the queue?`, () => {
       setSelectedFiles([])
+      setUploadResult(null)
+      setConflicts(null)
       showToast('Queue cleared')
     })
   }
 
   function toggleRemoteSelect(item) {
     setSelectedRemoteFiles((prev) => {
-      const exists = prev.find((f) => f.path === item.path)
-      return exists ? prev.filter((f) => f.path !== item.path) : [...prev, item]
+      const exists = prev.find((f) => f.path === item.path && f.type === item.type)
+      return exists
+        ? prev.filter((f) => !(f.path === item.path && f.type === item.type))
+        : [...prev, item]
     })
   }
 
-  function selectAllVisible(items) {
-    setSelectedRemoteFiles(items)
-  }
-
   async function deleteSelected() {
-    for (const item of selectedRemoteFiles) {
-      if (item.type === 'release') {
-        await deleteReleaseAsset(item.asset)
+    const items = selectedRemoteFiles
+    if (items.length === 0) return
+
+    setRemoteAction({ key: 'bulk-delete', label: `Deleting ${items.length} selected item(s)...` })
+    const failed = []
+    let touchedRepo = false
+    let touchedRelease = false
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      setRemoteAction({
+        key: 'bulk-delete',
+        label: `Deleting ${i + 1} of ${items.length}: "${item.name}"...`,
+      })
+      const result =
+        item.type === 'release' ? await removeReleaseAsset(item.asset) : await removeRepoFile(item)
+      if (result.ok) {
+        if (item.type === 'release') touchedRelease = true
+        else touchedRepo = true
       } else {
-        await deleteRepoFile(item)
+        failed.push({ item, error: result.error })
       }
     }
-    setSelectedRemoteFiles([])
+
+    setSelectedRemoteFiles(failed.map((f) => f.item))
+    if (failed.length === 0) {
+      showToast(`Deleted ${items.length} item(s)`)
+    } else {
+      showToast(`${failed.length} of ${items.length} delete(s) failed: ${failed[0].error}`, 'error')
+    }
+    if (touchedRepo) await loadRemotePath(remotePath)
+    if (touchedRelease) await loadReleaseAssets()
+    setRemoteAction(null)
   }
 
   async function downloadSelected() {
-    for (const item of selectedRemoteFiles) {
-      if (item.type === 'repo') await handleDownload(item)
-    }
-    setSelectedRemoteFiles([])
-  }
+    const items = selectedRemoteFiles
+    if (items.length === 0) return
+    const repoItems = items.filter((item) => item.type === 'repo')
 
-
-  function buildTargetPaths(files, basePath) {
-    const targets = files.map((f) => ({
-      file: f,
-      rel: f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name,
-    }))
-
-    const dirOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
-    const groups = new Map()
-    for (const t of targets) {
-      const dir = dirOf(t.rel)
-      if (!groups.has(dir)) groups.set(dir, [])
-      groups.get(dir).push(t)
+    if (repoItems.length === 0) {
+      setSelectedRemoteFiles([])
+      return
     }
 
-    // Only directories that would go over the limit get split into parts
-    for (const [dir, items] of groups) {
-      if (items.length <= MAX_PER_FOLDER) continue
-      items.sort((a, b) => a.file.name.localeCompare(b.file.name))
-      items.forEach((t, i) => {
-        const part = String(Math.floor(i / MAX_PER_FOLDER) + 1).padStart(3, '0')
-        t.rel = dir ? `${dir}/part-${part}/${t.file.name}` : `part-${part}/${t.file.name}`
+    setRemoteAction({ key: 'bulk-download', label: `Downloading ${repoItems.length} selected file(s)...` })
+    setDownloadStatus(null)
+    const failed = []
+    let lastSavedTo = ''
+
+    for (let i = 0; i < repoItems.length; i++) {
+      const item = repoItems[i]
+      setRemoteAction({
+        key: 'bulk-download',
+        label: `Downloading ${i + 1} of ${repoItems.length}: "${item.name}"...`,
       })
+      const result = await downloadRemoteFile(item)
+      if (result.ok) {
+        lastSavedTo = result.savedTo
+      } else {
+        failed.push({ item, error: result.error })
+      }
     }
 
-    return targets.map((t) => ({
-      path: t.file.path,
-      name: t.file.name,
-      targetPath: basePath ? `${basePath}/${t.rel}` : t.rel,
-    }))
+    setSelectedRemoteFiles(failed.map((f) => f.item))
+    const okCount = repoItems.length - failed.length
+    if (failed.length === 0) {
+      setDownloadStatus({ ok: true, message: `Saved ${okCount} file(s) to ${lastSavedTo}` })
+      showToast(`Downloaded ${okCount} file(s)`)
+    } else {
+      setDownloadStatus({
+        ok: false,
+        message: `Downloaded ${okCount} of ${repoItems.length}; failed: ${failed[0].error}`,
+      })
+      showToast(`Download failed: ${failed[0].error}`, 'error')
+    }
+    setRemoteAction(null)
   }
 
-  if (!connected) {
+
+  // Keep the local folder structure; the backend decides flat vs part-NNN.
+  function buildTargetPaths(files, basePath) {
+    return files.map((f) => {
+      const rel = f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name
+      return {
+        path: f.path,
+        name: f.name,
+        targetPath: basePath ? `${basePath}/${rel}` : rel,
+      }
+    })
+  }
+
+  if (authLoading || authShown) {
     return (
-      <div>
-        <h1>GitDrop</h1>
-        <div className="panel">
-          <p>Connect your GitHub account to get started.</p>
-          <form onSubmit={handleConnect}>
-            <input
-              type="password"
-              placeholder="GitHub personal access token"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              style={{ width: '300px', marginRight: '8px' }}
-            />
-            <button type="submit" className="primary">Connect</button>
-          </form>
-          {error && <p className="status-error">{error}</p>}
+      <div className="app-shell" aria-busy={authLoading}>
+        <AppBackdrop />
+        <header className="app-header">
+          <h1><span className="brand-mark"><Icon name="git-branch" size={28} /></span> GitDrop</h1>
+        </header>
+        <span className="sr-only" role="status">{authLoading ? 'Checking connection...' : ''}</span>
+        <div className={`workspace loading-workspace${authShown ? '' : ' skeleton-idle'}`} aria-hidden="true">
+          <div className="card loading-card">
+            <Skeleton variant="text" width="35%" />
+            <Skeleton variant="select" width="100%" />
+            <Skeleton variant="select" width="100%" />
+            <Skeleton variant="text" width="70%" />
+          </div>
+          <div className="card loading-card">
+            <Skeleton variant="text" width="28%" />
+            <Skeleton variant="select" width="45%" />
+            <ul className="file-list">
+              <Skeleton variant="row" rows={4} />
+            </ul>
+          </div>
         </div>
       </div>
     )
   }
 
+  if (!connected) {
+    return (
+      <div className="app-shell auth-shell">
+        <AppBackdrop />
+        <header className="app-header">
+          <h1><span className="brand-mark"><Icon name="git-branch" size={28} /></span> GitDrop</h1>
+          <p className="header-chip"><Icon name="hard-drive" size={13} /> Runs locally</p>
+        </header>
+
+        <main className="auth-layout">
+          <section className="auth-hero">
+            <h2>Your GitHub repo, as a local drive.</h2>
+            <p className="auth-sub">
+              Upload files and folders, browse what is stored, and keep large assets in Releases.
+              Everything runs from this machine.
+            </p>
+            <ul className="auth-features">
+              <li>
+                <span className="auth-feature-icon"><Icon name="upload" size={16} /></span>
+                <span><strong>Upload anything</strong> Files, folders and videos, routed by size.</span>
+              </li>
+              <li>
+                <span className="auth-feature-icon"><Icon name="inbox" size={16} /></span>
+                <span><strong>Browse remote storage</strong> Open folders, download or delete files.</span>
+              </li>
+              <li>
+                <span className="auth-feature-icon"><Icon name="film" size={16} /></span>
+                <span><strong>Big files welcome</strong> Large assets go to Releases instead of the repo.</span>
+              </li>
+            </ul>
+          </section>
+
+          <div className="card auth-card" aria-busy={connecting}>
+            <div className="auth-card-head">
+              <span className="auth-card-icon"><Icon name="git-branch" size={18} /></span>
+              <div>
+                <h3>Connect GitHub</h3>
+                <p>A personal access token with repo scope is all GitDrop needs.</p>
+              </div>
+            </div>
+            <form className="connect-form" onSubmit={handleConnect}>
+              <label className="field-label" htmlFor="github-token">Personal access token</label>
+              <input
+                id="github-token"
+                type="password"
+                placeholder="Paste your token"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button type="submit" className="primary btn-block" disabled={connecting}>
+                {connecting ? <><span className="spinner" /> Connecting...</> : 'Connect GitHub'}
+              </button>
+            </form>
+            <p className="auth-note"><Icon name="monitor" size={13} /> Your token stays on this machine.</p>
+            {error && (
+              <ErrorState className="auth-error" message={error} />
+            )}
+          </div>
+        </main>
+      </div>
+    )
+  }
+
+  const remoteBusy = Boolean(remoteAction)
+  const uploadBusy = checking || uploading || Boolean(walkingFolderPath)
+  const remoteActionKey = remoteAction?.key
+  const filteredBrowseItems = browseItems.filter((item) =>
+    item.name.toLowerCase().includes(browseSearchTerm.toLowerCase())
+  )
+  const filteredRemoteEntries = remoteEntries.filter((entry) =>
+    entry.name.toLowerCase().includes(remoteSearchTerm.toLowerCase())
+  )
+  const filteredReleaseAssets = releaseAssets.filter((asset) =>
+    asset.name.toLowerCase().includes(remoteSearchTerm.toLowerCase())
+  )
+  const liveStatus =
+    [
+      [reposLoading, 'Loading repositories...'],
+      [branchesLoading, 'Loading branches...'],
+      [foldersLoading, 'Loading folders...'],
+      [browseLoading, 'Loading local files...'],
+      [pickerLoading, 'Loading folders...'],
+      [remoteLoading, 'Loading remote folder...'],
+      [releaseLoading, 'Loading release files...'],
+      [checking, 'Checking for conflicts...'],
+      [uploading, uploadProgress || 'Uploading files...'],
+      [Boolean(walkingFolderPath), 'Adding folder files...'],
+      [remoteBusy, remoteAction?.label],
+    ].find(([active]) => active)?.[1] || ''
+
   return (
-    <div>
-      <h1>GitDrop</h1>
-      <p>Connected as <strong style={{ color: 'var(--fg-default)' }}>{username}</strong></p>
+    <div className="app-shell">
+      <AppBackdrop />
+      <header className="app-header">
+        <h1><span className="brand-mark"><Icon name="git-branch" size={28} /></span> GitDrop</h1>
+        <p className="connected-line">
+          Connected as <strong style={{ color: 'var(--fg-default)' }}>{username}</strong>
+        </p>
+      </header>
+      <span className="sr-only" role="status">{liveStatus}</span>
 
-      <div className="panel">
-        <select
-          value={selectedRepo}
-          onChange={(e) => {
-            if (e.target.value === '__new__') {
-              setShowNewRepoForm(true)
-            } else {
-              handleRepoChange(e.target.value)
-            }
-          }}
-          style={{ width: '100%' }}
-        >
-          <option value="">Select a repository...</option>
-          <option value="__new__">+ New repository</option>
-          {repos.map((repo) => (
-            <option key={repo.id} value={repo.fullName}>
-              {repo.fullName} {repo.private ? '(private)' : ''}
-            </option>
-          ))}
-        </select>
+      <div className="workspace">
+        <aside className="card sidebar">
+          <div className="sidebar-section" aria-busy={reposLoading}>
+            <label className="field-label" htmlFor="repo-select">Repository</label>
+            {reposShown ? (
+              <Skeleton variant="select" width="100%" />
+            ) : reposLoading ? (
+              <span className="skeleton-hold" aria-hidden="true" />
+            ) : reposError ? (
+              <ErrorState message={reposError} onRetry={() => setReposReload((n) => n + 1)} />
+            ) : (
+              <Select
+                id="repo-select"
+                value={selectedRepo}
+                placeholder="Select a repository..."
+                disabled={remoteBusy || uploadBusy}
+                options={[
+                  { value: '__new__', label: '+ New repository' },
+                  ...repos.map((repo) => ({
+                    value: repo.fullName,
+                    label: `${repo.fullName}${repo.private ? ' (private)' : ''}`,
+                  })),
+                ]}
+                onChange={(value) => {
+                  if (value === '__new__') {
+                    setShowNewRepoForm(true)
+                  } else {
+                    handleRepoChange(value)
+                  }
+                }}
+              />
+            )}
 
-        {showNewRepoForm && (
-          <div className="panel" style={{ marginTop: '12px' }}>
+        <Presence when={showNewRepoForm}>
+          <div className="form-panel">
+            <div className="form-head">
+              <span className="form-title"><Icon name="plus" size={14} /> New repository</span>
+            </div>
             <form onSubmit={handleCreateRepo}>
-              <div style={{ marginBottom: '8px' }}>
+              <div className="form-field">
+                <label className="field-label" htmlFor="new-repo-name">Repository name</label>
                 <input
+                  id="new-repo-name"
                   type="text"
-                  placeholder="Repository name"
+                  placeholder="my-repo"
                   value={newRepoName}
                   onChange={(e) => setNewRepoName(e.target.value)}
                   required
-                  style={{ width: '100%' }}
                 />
               </div>
-              <div style={{ marginBottom: '8px' }}>
+              <div className="form-field">
+                <label className="field-label" htmlFor="new-repo-desc">
+                  Description <span className="field-optional">optional</span>
+                </label>
                 <input
+                  id="new-repo-desc"
                   type="text"
-                  placeholder="Description (optional)"
+                  placeholder="Short description"
                   value={newRepoDescription}
                   onChange={(e) => setNewRepoDescription(e.target.value)}
-                  style={{ width: '100%' }}
                 />
               </div>
-              <div style={{ marginBottom: '8px' }}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={newRepoPrivate}
-                    onChange={(e) => setNewRepoPrivate(e.target.checked)}
-                    style={{ marginRight: '6px' }}
-                  />
-                  Private
-                </label>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={newRepoPrivate}
+                  onChange={(e) => setNewRepoPrivate(e.target.checked)}
+                />
+                Private repository
+              </label>
+              {newRepoError && <p className="status-error form-error">{newRepoError}</p>}
+              <div className="form-actions">
+                <button type="submit" className="primary btn-block" disabled={creatingRepo || uploadBusy}>
+                  {creatingRepo ? 'Creating...' : 'Create repository'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-block"
+                  onClick={() => setShowNewRepoForm(false)}
+                  disabled={uploadBusy}
+                >
+                  Cancel
+                </button>
               </div>
-              <button type="submit" className="primary" disabled={creatingRepo}>
-                {creatingRepo ? 'Creating...' : 'Create repository'}
-              </button>{' '}
-              <button type="button" onClick={() => setShowNewRepoForm(false)}>
-                Cancel
-              </button>
-              {newRepoError && <p className="status-error">{newRepoError}</p>}
             </form>
           </div>
-        )}
+        </Presence>
 
-        {selectedRepo && branches.length > 0 && (
-          <div style={{ marginTop: '12px' }}>
-            <label>
-              Branch:{' '}
-              <select value={branch} onChange={(e) => setBranch(e.target.value)}>
-                {branches.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </label>{' '}
-            <button onClick={() => setShowNewBranchForm(true)}>+ New branch</button>
-
-            {showNewBranchForm && (
-              <div className="panel" style={{ marginTop: '12px' }}>
-                <form onSubmit={handleCreateBranch}>
-                  <p style={{ marginTop: 0 }}>
-                    New branch from <strong style={{ color: 'var(--fg-default)' }}>{branch}</strong>:
-                  </p>
-                  <input
-                    type="text"
-                    placeholder="Branch name"
-                    value={newBranchName}
-                    onChange={(e) => setNewBranchName(e.target.value)}
-                    required
-                    style={{ width: '100%', marginBottom: '8px' }}
-                  />
-                  <button type="submit" className="primary" disabled={creatingBranch}>
-                    {creatingBranch ? 'Creating...' : 'Create branch'}
-                  </button>{' '}
-                  <button type="button" onClick={() => setShowNewBranchForm(false)}>
-                    Cancel
-                  </button>
-                </form>
-              </div>
+        {selectedRepo && (branchesLoading || branchesShown) && (
+          <div className="sidebar-block" aria-busy={branchesLoading}>
+            <span className="field-label">Branch</span>
+            {branchesShown ? (
+              <Skeleton variant="select" width="100%" />
+            ) : (
+              <span className="skeleton-hold" aria-hidden="true" />
             )}
           </div>
         )}
-      </div>
 
-      {selectedRepo && (
-        <div className="tabs">
-          <button
-            className={activeTab === 'upload' ? 'active' : ''}
-            onClick={() => setActiveTab('upload')}
-          >
-            Upload
-          </button>
-          <button
-            className={activeTab === 'browse' ? 'active' : ''}
-            onClick={() => setActiveTab('browse')}
-          >
-            Browse remote
-          </button>
-        </div>
-      )}
+        {selectedRepo && !branchesLoading && !branchesShown && branchesError && (
+          <div className="sidebar-block">
+            <span className="field-label">Branch</span>
+            <ErrorState message={branchesError} onRetry={() => setBranchesReload((n) => n + 1)} />
+          </div>
+        )}
 
-      {activeTab === 'upload' && selectedRepo && (
-        <div className="panel">
-          <div className="path-row">
-            📍 /{currentPath}
-            {currentPath && <button onClick={goUp}>↑ up</button>}
+        {selectedRepo && !branchesLoading && !branchesShown && !branchesError && branches.length > 0 && (
+          <div className="sidebar-block">
+            <label className="field-label" htmlFor="branch-select">Branch</label>
+            <Select
+              id="branch-select"
+              value={branch}
+              disabled={remoteBusy || uploadBusy}
+              options={branches.map((b) => ({ value: b, label: b }))}
+              onChange={(value) => {
+                remoteReqRef.current += 1
+                releaseReqRef.current += 1
+                setFoldersLoading(true)
+                setBranch(value)
+                setSelectedRemoteFiles([])
+                if (activeTab === 'browse') {
+                  setRemoteLoading(true)
+                  setReleaseLoading(true)
+                }
+              }}
+            />
+            <button
+              className="btn-block sidebar-new-branch"
+              onClick={() => setShowNewBranchForm(true)}
+              disabled={uploadBusy}
+            >
+              <Icon name="plus" size={14} /> New branch
+            </button>
+
+            <Presence when={showNewBranchForm}>
+              <div className="form-panel">
+                <div className="form-head">
+                  <span className="form-title"><Icon name="git-branch" size={14} /> New branch</span>
+                </div>
+                <p className="form-hint">
+                  Created from <strong>{branch}</strong>
+                </p>
+                <form onSubmit={handleCreateBranch}>
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="new-branch-name">Branch name</label>
+                    <input
+                      id="new-branch-name"
+                      type="text"
+                      placeholder="feature-branch"
+                      value={newBranchName}
+                      onChange={(e) => setNewBranchName(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="form-actions">
+                    <button type="submit" className="primary btn-block" disabled={creatingBranch || uploadBusy}>
+                      {creatingBranch ? 'Creating...' : 'Create branch'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-block"
+                      onClick={() => setShowNewBranchForm(false)}
+                      disabled={uploadBusy}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </Presence>
+          </div>
+        )}
           </div>
 
-          {folders.length > 0 && (
-            <ul className="file-list">
-              {folders.map((folder) => (
-                <li key={folder.path}>
-                  <button
-                    onClick={() => setCurrentPath(folder.path)}
-                    style={{ background: 'none', border: 'none', width: '100%', textAlign: 'left' }}
-                  >
-                    📁 {folder.name}
-                  </button>
-                </li>
-              ))}
-            </ul>
+          {selectedRepo && (
+            <nav className="tabs" aria-label="Sections">
+              <button
+                className={activeTab === 'upload' ? 'active' : ''}
+                onClick={() => setActiveTab('upload')}
+                disabled={uploadBusy}
+              >
+                <Icon name="upload" size={15} /> Upload
+              </button>
+              <button
+                className={activeTab === 'browse' ? 'active' : ''}
+                onClick={() => {
+                  if (activeTab === 'browse') return
+                  remoteReqRef.current += 1
+                  releaseReqRef.current += 1
+                  setActiveTab('browse')
+                  if (selectedRepo && branch) {
+                    setRemoteLoading(true)
+                    setReleaseLoading(true)
+                  }
+                }}
+                disabled={uploadBusy}
+              >
+                <Icon name="inbox" size={15} /> Browse remote
+              </button>
+            </nav>
           )}
-          {folders.length === 0 && <p>No subfolders here.</p>}
+        </aside>
 
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+        <main className="card content-card">
+          {!selectedRepo && (
+            <div className="empty-state">
+              <span className="empty-icon"><Icon name="inbox" size={30} /></span>
+              <h2>Pick a repository</h2>
+              <p>Choose a repository in the left card, or create a new one, to start uploading files or browsing remote storage.</p>
+            </div>
+          )}
+
+          {selectedRepo && (
+            <>
+              <h2 className="card-title">{activeTab === 'upload' ? 'Upload files' : 'Browse remote'}</h2>
+              <p className="card-subtitle">
+                {activeTab === 'upload'
+                  ? 'Queue files, check conflicts, then push them to the branch.'
+                  : 'Open folders, download files, or delete what is stored.'}
+              </p>
+            </>
+          )}
+
+          {activeTab === 'upload' && selectedRepo && (
+            <div className="tab-content" aria-busy={branchesLoading || foldersLoading || uploadBusy}>
+          <div className="path-row">
+            <Icon name="map-pin" size={15} /> /{currentPath}
+            {currentPath && (
+              <button onClick={goUp} disabled={foldersLoading || uploadBusy}>
+                <Icon name="arrow-up" size={13} /> up
+              </button>
+            )}
+          </div>
+
+          {foldersShown ? (
+            <ul className="file-list" aria-hidden="true">
+              <Skeleton variant="folder-row" rows={6} />
+            </ul>
+          ) : (
+            <>
+              {folders.length > 0 && (
+                <ul className="file-list">
+                  {folders.map((folder) => (
+                    <li key={folder.path}>
+                      <button
+                        className="row-button"
+                        onClick={() => {
+                          setFoldersLoading(true)
+                          setCurrentPath(folder.path)
+                        }}
+                        disabled={foldersLoading || uploadBusy}
+                      >
+                        <Icon name="folder" size={15} /> {folder.name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {folders.length === 0 && branch && !branchesLoading && !foldersLoading && !foldersError && (
+                <p>No subfolders here.</p>
+              )}
+            </>
+          )}
+
+          {!foldersShown && !foldersLoading && foldersError && (
+            <ErrorState message={foldersError} onRetry={() => setFoldersReload((n) => n + 1)} />
+          )}
+
+          <div className="inline-form">
             <input
               type="text"
               placeholder="New folder name"
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
-              style={{ flex: 1 }}
+              disabled={uploadBusy}
             />
             <button
               onClick={() => {
                 if (!newFolderName) return
                 const newPath = currentPath ? `${currentPath}/${newFolderName}` : newFolderName
+                setFoldersLoading(true)
                 setCurrentPath(newPath)
                 setNewFolderName('')
               }}
+              disabled={uploadBusy || !newFolderName}
             >
               Use this new folder
             </button>
           </div>
 
-          <div style={{ marginTop: '16px', borderTop: '1px solid var(--border-muted)', paddingTop: '16px' }}>
-            <button onClick={openBrowser}>Browse files...</button>
+          <div className="browse-section">
+            <button onClick={openBrowser} disabled={uploadBusy}>Browse files...</button>
 
-            {browsing && (
-              <div className="panel">
+            <Presence when={browsing}>
+              <div className="panel" aria-busy={browseLoading || uploadBusy}>
                 <div className="path-row">
-                  💻 {browsePath}
-                  <button onClick={browseUp}>↑ up</button>
-                  <button onClick={() => setBrowsing(false)}>Close</button>
+                  <Icon name="monitor" size={15} /> {browsePath || '/'}
+                  <button onClick={browseUp} disabled={browseLoading || uploadBusy}><Icon name="arrow-up" size={13} /> up</button>
+                  <button onClick={() => setBrowsing(false)} disabled={uploadBusy}>Close</button>
                 </div>
-                <input
-                  type="text"
-                  placeholder="Search files in this folder..."
-                  value={browseSearchTerm}
-                  onChange={(e) => setBrowseSearchTerm(e.target.value)}
-                  style={{ width: '100%', marginBottom: '8px' }}
-                />
-                <ul className="file-list">
-                  {browseItems
-                    .filter((item) => item.name.toLowerCase().includes(browseSearchTerm.toLowerCase()))
-                    .map((item) => (
-                    <li key={item.path}>
-                      {item.isDir ? (
+
+                {walkError && (
+                  <ErrorState
+                    className="list-state"
+                    message={walkError.message}
+                    onRetry={() => selectFolder(walkError.item)}
+                    retryDisabled={Boolean(walkingFolderPath)}
+                  />
+                )}
+
+                <div className="search-field">
+                  <Icon name="search" size={14} />
+                  <input
+                    className="search-input"
+                    type="text"
+                    placeholder="Search files in this folder..."
+                    value={browseSearchTerm}
+                    onChange={(e) => setBrowseSearchTerm(e.target.value)}
+                    disabled={browseLoading || uploadBusy}
+                  />
+                </div>
+
+                {browseShown && (
+                  <ul className="file-list" aria-hidden="true">
+                    <Skeleton variant="row" rows={6} />
+                  </ul>
+                )}
+
+                {!browseShown && !browseLoading && browseError && (
+                  <ErrorState message={browseError} onRetry={() => loadBrowsePath(browseRetryPath)} />
+                )}
+
+                {!browseShown && !browseLoading && !browseError && filteredBrowseItems.length === 0 && (
+                  <div className="state-box">
+                    <Icon name="search-x" size={16} />
+                    <span>
+                      {browseSearchTerm ? `No files match "${browseSearchTerm}"` : 'This folder is empty.'}
+                    </span>
+                  </div>
+                )}
+
+                {!browseShown && !browseError && filteredBrowseItems.length > 0 && (
+                  <ul className="file-list">
+                    {filteredBrowseItems.map((item) => (
+                      <li key={item.path}>
+                        {item.isDir ? (
                           <span className="file-row-left" style={{ width: '100%' }}>
                             <button
+                              className="row-button"
                               onClick={() => loadBrowsePath(item.path)}
-                              style={{ background: 'none', border: 'none', textAlign: 'left', flex: 1 }}
+                              disabled={browseLoading || uploadBusy}
                             >
-                              📁 {item.name}
+                              <Icon name="folder" size={15} /> {item.name}
                             </button>
-                            <button onClick={() => selectFolder(item)}>Select whole folder</button>
+                            <button
+                              onClick={() => selectFolder(item)}
+                              disabled={Boolean(walkingFolderPath) || uploadBusy}
+                            >
+                              {walkingFolderPath === item.path ? (
+                                <><span className="spinner" /> Adding...</>
+                              ) : (
+                                'Select whole folder'
+                              )}
+                            </button>
                           </span>
                         ) : (
-                        <label className="file-row-left" style={{ width: '100%' }}>
-                          <input
-                            type="checkbox"
-                            checked={!!selectedFiles.find((f) => f.path === item.path)}
-                            onChange={() => toggleFileSelect(item)}
-                          />
-                          <span>{item.name}</span>
-                          <span className="file-size">({(item.size / 1024).toFixed(1)} KB)</span>
-                        </label>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {selectedFiles.length > 0 && (
-              <div style={{ marginTop: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <p>Queue ({selectedFiles.length} files):</p>
-                  <button className="danger-text" onClick={clearQueue}>Clear queue</button>
-                </div>
-                <ul className="file-list">
-                    {selectedFiles.map((f) => (
-                      <li key={f.path}>
-                        <span className="file-row-left">
-                          {f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name}
-                          <span className="file-size">({(f.size / 1024).toFixed(1)} KB)</span>
-                        </span>
-                        <button className="danger-text" onClick={() => toggleFileSelect(f)}>
-                          remove
-                        </button>
+                          <label className="file-row-left" style={{ width: '100%' }}>
+                            <input
+                              type="checkbox"
+                              checked={!!selectedFiles.find((f) => f.path === item.path)}
+                              onChange={() => toggleFileSelect(item)}
+                              disabled={uploadBusy}
+                            />
+                            <span>{item.name}</span>
+                            <span className="file-size">({(item.size / 1024).toFixed(1)} KB)</span>
+                          </label>
+                        )}
                       </li>
                     ))}
                   </ul>
-                <button className="primary" onClick={handleCheckAndUpload} disabled={checking || uploading}>
-                  {checking ? 'Checking...' : uploading ? uploadProgress : `Upload ${selectedFiles.length} file(s)`}
-                </button>
-
-                {uploading && totalToUpload > 0 && (
-                  <p style={{ fontSize: '13px', color: 'var(--fg-muted)' }}>
-                    {uploadedCount} / {totalToUpload} files uploaded
-                  </p>
                 )}
+              </div>
+            </Presence>
 
-                {uploading && (
-                  <div style={{ marginTop: '8px' }}>
-                    <div className="spinner" /> {uploadProgress}
-                  </div>
-                )}
-
-                {releaseUploadProgress && (
-                  <div style={{ marginTop: '8px' }}>
-                    <div className="progress-bar-track">
-                      <div
-                        className="progress-bar-fill"
-                        style={{ width: `${releaseUploadProgress.percent}%` }}
-                      />
+            {(selectedFiles.length > 0 || uploadResult) && (
+              <div className="section-gap upload-queue" aria-busy={uploadBusy}>
+                {selectedFiles.length > 0 && (
+                  <>
+                    <div className="section-head">
+                      <p>Queue ({selectedFiles.length} files):</p>
+                      <button className="danger-text" onClick={clearQueue} disabled={uploadBusy}>
+                        Clear queue
+                      </button>
                     </div>
-                    <p style={{ fontSize: '12px', marginTop: '4px' }}>
-                      {releaseUploadProgress.fileName}: {releaseUploadProgress.percent}%
-                      {' '}({(releaseUploadProgress.sent / 1024 / 1024).toFixed(1)} MB / {(releaseUploadProgress.total / 1024 / 1024).toFixed(1)} MB)
-                    </p>
-                  </div>
+                    <ul className="file-list">
+                      {selectedFiles.map((f) => (
+                        <li key={f.path}>
+                          <span className="file-row-left">
+                            {f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name}
+                            <span className="file-size">({(f.size / 1024).toFixed(1)} KB)</span>
+                          </span>
+                          <button
+                            className="danger-text"
+                            onClick={() => toggleFileSelect(f)}
+                            disabled={uploadBusy}
+                          >
+                            remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <button className="primary" onClick={handleCheckAndUpload} disabled={uploadBusy}>
+                      {checking ? (
+                        <><span className="spinner" /> Checking...</>
+                      ) : uploading ? (
+                        <><span className="spinner" /> Uploading...</>
+                      ) : (
+                        <><Icon name="upload" size={14} /> Upload {selectedFiles.length} file(s)</>
+                      )}
+                    </button>
+                  </>
                 )}
 
-                {uploadResult && uploadResult.success && (
-                  <p className="status-success">
+                {checkShown && !uploading && (
+                  <ul className="file-list upload-check-list" aria-hidden="true">
+                    <Skeleton variant="row" rows={3} />
+                  </ul>
+                )}
+
+                <Presence when={uploading}>
+                  <div className="panel upload-progress">
+                    <div className="upload-progress-head">
+                      <span className="spinner" />
+                      <span>{uploadProgress}</span>
+                    </div>
+                    {totalToUpload > 0 && (
+                      <p className="upload-count">
+                        {uploadedCount} / {totalToUpload} files uploaded
+                      </p>
+                    )}
+                    {releaseUploadProgress && (
+                      <div className="upload-file-progress">
+                        <div
+                          className="progress-bar-track"
+                          role="progressbar"
+                          aria-label={`Uploading ${releaseUploadProgress.fileName}`}
+                          aria-valuemin="0"
+                          aria-valuemax="100"
+                          aria-valuenow={releaseUploadProgress.percent}
+                        >
+                          <div
+                            className="progress-bar-fill"
+                            style={{ transform: `scaleX(${Math.min(100, Math.max(0, releaseUploadProgress.percent)) / 100})` }}
+                          />
+                        </div>
+                        <p className="upload-count">
+                          {releaseUploadProgress.fileName}: {releaseUploadProgress.percent}%
+                          {' '}({(releaseUploadProgress.sent / 1024 / 1024).toFixed(1)} MB / {(releaseUploadProgress.total / 1024 / 1024).toFixed(1)} MB)
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </Presence>
+
+                {!checkShown && uploadResult && uploadResult.success && (
+                  <p className="status-success upload-result" role="status">
                     {uploadResult.skipped ? (
                       'Nothing to upload — all files already up to date.'
                     ) : (
@@ -1009,14 +1937,21 @@ function App() {
                     )}
                   </p>
                 )}
-                {uploadResult && !uploadResult.success && (
-                  <p className="status-error">Upload failed: {uploadResult.error}</p>
+
+                {!checkShown && uploadResult && !uploadResult.success && (
+                  <ErrorState
+                    className="list-state upload-error"
+                    message={uploadResult.error}
+                    onRetry={selectedFiles.length > 0 ? handleCheckAndUpload : undefined}
+                    retryDisabled={uploadBusy}
+                  />
                 )}
 
-                {conflicts && (
-                  <div className="panel panel-warning">
+                <Presence when={!checkShown && Boolean(conflicts)}>
+                  {!checkShown && conflicts && (
+                    <div className="panel panel-warning" aria-busy={uploading}>
                     <p>Review before uploading:</p>
-                    <ul className="file-list">
+                    <ul className="file-list conflict-list">
                       {conflicts
                         .filter((c) => c.status !== 'new' && c.status !== 'identical')
                         .map((c) => (
@@ -1032,24 +1967,34 @@ function App() {
                               <span className="status-warning">folder exists with this name, skipped</span>
                             )}
                             {c.status === 'conflict' && (
-                              <select
+                              <Select
                                 value={decisions[c.name] || 'skip'}
-                                onChange={(e) =>
-                                  setDecisions((prev) => ({ ...prev, [c.name]: e.target.value }))
+                                align="right"
+                                disabled={uploadBusy}
+                                options={[
+                                  { value: 'skip', label: 'Skip' },
+                                  { value: 'overwrite', label: 'Overwrite' },
+                                  { value: 'keep-both', label: 'Keep both' },
+                                ]}
+                                onChange={(value) =>
+                                  setDecisions((prev) => ({ ...prev, [c.name]: value }))
                                 }
-                              >
-                                <option value="skip">Skip</option>
-                                <option value="overwrite">Overwrite</option>
-                                <option value="keep-both">Keep both</option>
-                              </select>
+                              />
                             )}
                           </li>
                         ))}
                     </ul>
-                    <button className="primary" onClick={resolveConflictsAndUpload}>Confirm and upload</button>{' '}
-                    <button onClick={() => setConflicts(null)}>Cancel</button>
+                    <button className="primary" onClick={resolveConflictsAndUpload} disabled={uploadBusy}>
+                      {uploading ? (
+                        <><span className="spinner" /> Uploading...</>
+                      ) : (
+                        'Confirm and upload'
+                      )}
+                    </button>{' '}
+                    <button onClick={() => setConflicts(null)} disabled={uploadBusy}>Cancel</button>
                   </div>
-                )}
+                  )}
+                </Presence>
               </div>
             )}
           </div>
@@ -1057,74 +2002,91 @@ function App() {
       )}
 
       {activeTab === 'browse' && selectedRepo && (
-        <div className="panel">
+        <div className="tab-content" aria-busy={remoteLoading || releaseLoading || remoteBusy || branchesLoading}>
           <div className="path-row">
-            📍 /{remotePath}
-            {remotePath && <button onClick={remoteUp}>↑ up</button>}
-          </div>
-
-          <div style={{ marginBottom: '12px' }}>
-            <p>
-              Save downloads to: <strong style={{ color: 'var(--fg-default)' }}>{downloadTarget || '(home folder)'}</strong>{' '}
-              <button onClick={openFolderPicker}>Choose folder...</button>
-            </p>
-
-            {pickingFolder && (
-              <div className="panel">
-                <div className="path-row">
-                  💻 {pickerPath}
-                  <button onClick={pickerUp}>↑ up</button>
-                  <button onClick={() => setPickingFolder(false)}>Close</button>
-                </div>
-                <ul className="file-list">
-                  {pickerItems.map((item) => (
-                    <li key={item.path}>
-                      <button
-                        onClick={() => loadPickerPath(item.path)}
-                        style={{ background: 'none', border: 'none', width: '100%', textAlign: 'left' }}
-                      >
-                        📁 {item.name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                <button className="primary" onClick={selectDownloadFolder}>
-                  Select this folder ({pickerPath})
-                </button>
-              </div>
+            <Icon name="map-pin" size={15} /> /{remotePath}
+            {remotePath && (
+              <button onClick={remoteUp} disabled={remoteLoading || remoteShown || remoteBusy}>
+                <Icon name="arrow-up" size={13} /> up
+              </button>
             )}
           </div>
 
-          <input
-            type="text"
-            placeholder="Search this folder..."
-            value={remoteSearchTerm}
-            onChange={(e) => setRemoteSearchTerm(e.target.value)}
-            style={{ width: '100%', marginBottom: '8px' }}
-          />
-
-          {selectedRemoteFiles.length > 0 && (
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
-              <span style={{ fontSize: '13px', color: 'var(--fg-muted)' }}>
-                {selectedRemoteFiles.length} selected
-              </span>
-              <button onClick={downloadSelected}>Download selected</button>
-              <button
-                className="danger-text"
-                onClick={() =>
-                  askToDelete(
-                    `Delete ${selectedRemoteFiles.length} selected item(s)? This cannot be undone.`,
-                    deleteSelected
-                  )
-                }
-              >
-                Delete selected
-              </button>
-              <button onClick={() => setSelectedRemoteFiles([])}>Clear selection</button>
+          <div className="setting-row">
+            <div className="setting-text">
+              <span className="setting-label">Save downloads to</span>
+              <span className="setting-value">{downloadTarget || '(home folder)'}</span>
             </div>
-          )}
+            <button onClick={openFolderPicker} disabled={remoteBusy}>Choose folder...</button>
+          </div>
 
-          <div style={{ marginBottom: '4px' }}>
+            <Presence when={pickingFolder}>
+              <div className="panel" aria-busy={pickerLoading}>
+                <div className="path-row">
+                  <Icon name="monitor" size={15} /> {pickerPath || '/'}
+                  <button onClick={pickerUp} disabled={pickerLoading}><Icon name="arrow-up" size={13} /> up</button>
+                  <button onClick={() => setPickingFolder(false)}>Close</button>
+                </div>
+
+                {pickerShown && (
+                  <ul className="file-list" aria-hidden="true">
+                    <Skeleton variant="folder-row" rows={6} />
+                  </ul>
+                )}
+
+                {!pickerShown && !pickerLoading && pickerError && (
+                  <ErrorState
+                    className="list-state"
+                    message={pickerError}
+                    onRetry={() => loadPickerPath(pickerRetryPath)}
+                  />
+                )}
+
+                {!pickerShown && !pickerLoading && !pickerError && pickerItems.length === 0 && (
+                  <div className="state-box list-state">
+                    <Icon name="folder" size={16} />
+                    <span>No subfolders here.</span>
+                  </div>
+                )}
+
+                {!pickerShown && !pickerError && pickerItems.length > 0 && (
+                  <ul className="file-list">
+                    {pickerItems.map((item) => (
+                      <li key={item.path}>
+                        <button
+                          className="row-button"
+                          onClick={() => loadPickerPath(item.path)}
+                          disabled={pickerLoading}
+                        >
+                          <Icon name="folder" size={15} /> {item.name}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <button
+                  className="primary btn-block"
+                  onClick={selectDownloadFolder}
+                  disabled={pickerLoading || Boolean(pickerError)}
+                >
+                  Select this folder ({pickerPath || '/'})
+                </button>
+              </div>
+            </Presence>
+
+          <div className="list-toolbar">
+            <div className="search-field">
+              <Icon name="search" size={14} />
+              <input
+                className="search-input"
+                type="text"
+                placeholder="Search this folder..."
+                value={remoteSearchTerm}
+                onChange={(e) => setRemoteSearchTerm(e.target.value)}
+                disabled={remoteLoading || remoteShown}
+              />
+            </div>
             <button
               onClick={() => {
                 const repoItems = remoteEntries
@@ -1135,138 +2097,265 @@ function App() {
                   return [...releaseOnly, ...repoItems]
                 })
               }}
+              disabled={remoteBusy || remoteLoading || remoteShown || remoteEntries.every((e) => e.type === 'dir')}
             >
               Select all files
             </button>
           </div>
 
-          <ul className="file-list">
-            {remoteEntries
-            .filter((entry) => entry.name.toLowerCase().includes(remoteSearchTerm.toLowerCase()))
-            .map((entry) =>(
-              <li key={entry.path}>
-                {entry.type === 'dir' ? (
-                  <button
-                    onClick={() => loadRemotePath(entry.path)}
-                    style={{ background: 'none', border: 'none', width: '100%', textAlign: 'left' }}
-                  >
-                    📁 {entry.name}
-                  </button>
+          {selectedRemoteFiles.length > 0 && (
+            <div className="selection-bar" aria-busy={remoteBusy}>
+              <span className="selection-meta">
+                {selectedRemoteFiles.length} selected
+              </span>
+              <button onClick={downloadSelected} disabled={remoteBusy}>
+                {remoteActionKey === 'bulk-download' ? (
+                  <><span className="spinner" /> Downloading...</>
                 ) : (
-                  <>
-                    <span className="file-row-left">
-                      <input
-                        type="checkbox"
-                        checked={!!selectedRemoteFiles.find((f) => f.path === entry.path)}
-                        onChange={() => toggleRemoteSelect({ ...entry, type: 'repo' })}
-                      />
-                      📄 {entry.name}
-                      <span className="file-size">({(entry.size / 1024).toFixed(1)} KB)</span>
-                    </span>
-                    <span style={{ display: 'flex', gap: '6px' }}>
-                      <button onClick={() => handleDownload(entry)}>Download</button>
-                      <button
-                        className="danger-text"
-                        onClick={() =>
-                          askToDelete(`Delete "${entry.name}" from this repository? This cannot be undone.`, () =>
-                            deleteRepoFile(entry)
-                          )
-                        }
-                      >
-                        Delete
-                      </button>
-                    </span>
-                  </>
+                  <><Icon name="download" size={14} /> Download selected</>
                 )}
-              </li>
-            ))}
-          </ul>
-
-          {releaseAssets.length > 0 && (
-            <div style={{ marginTop: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <p>Release files (videos & large files):</p>
-                <button
-                  onClick={() => {
-                    const releaseItems = releaseAssets.map((a) => ({
-                      path: a.name,
-                      name: a.name,
-                      type: 'release',
-                      asset: a,
-                    }))
-                    setSelectedRemoteFiles((prev) => {
-                      const repoOnly = prev.filter((f) => f.type === 'repo')
-                      return [...repoOnly, ...releaseItems]
-                    })
-                  }}
-                >
-                  Select all releases
-                </button>
-              </div>
-              <ul className="file-list">
-                {releaseAssets
-                .filter((asset) => asset.name.toLowerCase().includes(remoteSearchTerm.toLowerCase()))
-                .map((asset) => (
-                  <li key={asset.id}>
-                    <span className="file-row-left">
-                      <input
-                        type="checkbox"
-                        checked={!!selectedRemoteFiles.find((f) => f.path === asset.name)}
-                        onChange={() => toggleRemoteSelect({ path: asset.name, name: asset.name, type: 'release', asset })}
-                      />
-                      🎬 {asset.name}
-                      <span className="file-size">({(asset.size / 1024 / 1024).toFixed(1)} MB)</span>
-                    </span>
-                    <span style={{ display: 'flex', gap: '6px' }}>
-                      <a href={asset.url} target="_blank" rel="noreferrer">
-                        <button>Download</button>
-                      </a>
-                      <button
-                        className="danger-text"
-                        onClick={() =>
-                          askToDelete(`Delete "${asset.name}" from the release? This cannot be undone.`, () =>
-                            deleteReleaseAsset(asset)
-                          )
-                        }
-                      >
-                        Delete
-                      </button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              </button>
+              <button
+                className="danger-text"
+                disabled={remoteBusy}
+                onClick={() =>
+                  askToDelete(
+                    `Delete ${selectedRemoteFiles.length} selected item(s)? This cannot be undone.`,
+                    deleteSelected
+                  )
+                }
+              >
+                {remoteActionKey === 'bulk-delete' ? (
+                  <><span className="spinner" /> Deleting...</>
+                ) : (
+                  <><Icon name="trash" size={14} /> Delete selected</>
+                )}
+              </button>
+              <button
+                onClick={() => setSelectedRemoteFiles([])}
+                disabled={remoteBusy}
+              >
+                Clear selection
+              </button>
             </div>
           )}
 
-          {downloadStatus && <p className="status-success">{downloadStatus}</p>}
+          {remoteShown && (
+            <ul className="file-list" aria-hidden="true">
+              <Skeleton variant="row" rows={6} />
+            </ul>
+          )}
+
+          {!remoteShown && !remoteLoading && remoteError && (
+            <ErrorState
+              className="list-state"
+              message={remoteError}
+              onRetry={() => loadRemotePath(remoteRetryPath)}
+            />
+          )}
+
+          {!remoteShown && !remoteLoading && !remoteError && remoteLoaded && remoteEntries.length === 0 && (
+            <div className="state-box list-state">
+              <Icon name="inbox" size={16} />
+              <span>This folder is empty.</span>
+            </div>
+          )}
+
+          {!remoteShown && !remoteLoading && !remoteError && remoteLoaded && remoteEntries.length > 0 && filteredRemoteEntries.length === 0 && (
+            <div className="state-box list-state">
+              <Icon name="search-x" size={16} />
+              <span>No files match "{remoteSearchTerm}"</span>
+            </div>
+          )}
+
+          {!remoteShown && !remoteLoading && !remoteError && filteredRemoteEntries.length > 0 && (
+            <ul className="file-list">
+              {filteredRemoteEntries.map((entry) => (
+                <li key={entry.path}>
+                  {entry.type === 'dir' ? (
+                    <button
+                      className="row-button"
+                      onClick={() => loadRemotePath(entry.path)}
+                      disabled={remoteBusy || remoteLoading}
+                    >
+                      <Icon name="folder" size={15} /> {entry.name}
+                    </button>
+                  ) : (
+                    <>
+                      <label className="file-row-left">
+                        <input
+                          type="checkbox"
+                          checked={!!selectedRemoteFiles.find((f) => f.type === 'repo' && f.path === entry.path)}
+                          onChange={() => toggleRemoteSelect({ ...entry, type: 'repo' })}
+                          disabled={remoteBusy || remoteLoading}
+                        />
+                        <Icon name="file" size={15} /> {entry.name}
+                        <span className="file-size">({(entry.size / 1024).toFixed(1)} KB)</span>
+                      </label>
+                      <span className="row-actions">
+                        <button
+                          onClick={() => handleDownload(entry)}
+                          disabled={remoteBusy || remoteLoading}
+                        >
+                          {remoteActionKey === `download:${entry.path}` ? (
+                            <><span className="spinner" /> Downloading...</>
+                          ) : (
+                            <><Icon name="download" size={13} /> Download</>
+                          )}
+                        </button>
+                        <button
+                          className="danger-text"
+                          disabled={remoteBusy || remoteLoading}
+                          onClick={() =>
+                            askToDelete(`Delete "${entry.name}" from this repository? This cannot be undone.`, () =>
+                              deleteRepoFile(entry)
+                            )
+                          }
+                        >
+                          {remoteActionKey === `delete:${entry.path}` ? (
+                            <><span className="spinner" /> Deleting...</>
+                          ) : (
+                            <><Icon name="trash" size={13} /> Delete</>
+                          )}
+                        </button>
+                      </span>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {(releaseShown || releaseError || releaseAssets.length > 0) && (
+            <div className="section-gap" aria-busy={releaseLoading}>
+              <div className="section-head">
+                <p>Release files (videos &amp; large files):</p>
+                {!releaseShown && !releaseError && (
+                  <button
+                    onClick={() => {
+                      const releaseItems = releaseAssets.map((a) => ({
+                        path: a.name,
+                        name: a.name,
+                        type: 'release',
+                        asset: a,
+                      }))
+                      setSelectedRemoteFiles((prev) => {
+                        const repoOnly = prev.filter((f) => f.type === 'repo')
+                        return [...repoOnly, ...releaseItems]
+                      })
+                    }}
+                    disabled={remoteBusy || releaseLoading}
+                  >
+                    Select all releases
+                  </button>
+                )}
+              </div>
+
+              {releaseShown ? (
+                <ul className="file-list" aria-hidden="true">
+                  <Skeleton variant="row" rows={3} />
+                </ul>
+              ) : !releaseLoading && releaseError ? (
+                <ErrorState
+                  className="list-state"
+                  message={releaseError}
+                  onRetry={() => loadReleaseAssets()}
+                />
+              ) : !releaseLoading && filteredReleaseAssets.length === 0 ? (
+                <div className="state-box list-state">
+                  <Icon name="search-x" size={16} />
+                  <span>No release files match "{remoteSearchTerm}"</span>
+                </div>
+              ) : (
+                <ul className="file-list">
+                  {filteredReleaseAssets.map((asset) => (
+                    <li key={asset.id}>
+                      <label className="file-row-left">
+                        <input
+                          type="checkbox"
+                          checked={!!selectedRemoteFiles.find((f) => f.type === 'release' && f.path === asset.name)}
+                          onChange={() => toggleRemoteSelect({ path: asset.name, name: asset.name, type: 'release', asset })}
+                          disabled={remoteBusy || releaseLoading}
+                        />
+                        <Icon name="film" size={15} /> {asset.name}
+                        <span className="file-size">({(asset.size / 1024 / 1024).toFixed(1)} MB)</span>
+                      </label>
+                      <span className="row-actions">
+                        <a className="button-link" href={asset.url} target="_blank" rel="noreferrer">
+                          <Icon name="download" size={13} /> Download
+                        </a>
+                        <button
+                          className="danger-text"
+                          disabled={remoteBusy || releaseLoading}
+                          onClick={() =>
+                            askToDelete(`Delete "${asset.name}" from the release? This cannot be undone.`, () =>
+                              deleteReleaseAsset(asset)
+                            )
+                          }
+                        >
+                          {remoteActionKey === `delete-release:${asset.id}` ? (
+                            <><span className="spinner" /> Deleting...</>
+                          ) : (
+                            <><Icon name="trash" size={13} /> Delete</>
+                          )}
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {downloadStatus && (
+            <p
+              className={downloadStatus.ok ? 'status-success flash-success' : 'status-error flash-error'}
+              role={downloadStatus.ok ? 'status' : 'alert'}
+            >
+              {downloadStatus.message}
+            </p>
+          )}
         </div>
       )}
+        </main>
+      </div>
 
-      {confirmDialog && (
-        <div className="modal-overlay">
-          <div className="modal-box">
-            <p>{confirmDialog.message}</p>
-            <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button onClick={() => setConfirmDialog(null)}>Cancel</button>
-              <button
-                className="danger-solid"
-                onClick={() => {
-                  confirmDialog.onConfirm()
-                  setConfirmDialog(null)
-                }}
-              >
-                Delete
-              </button>
+      <Presence when={Boolean(confirmDialog)}>
+        {confirmDialog && (
+          <div className="modal-overlay">
+            <div
+              className="modal-box"
+              ref={modalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="confirm-message"
+            >
+              <p id="confirm-message" className="modal-message"><Icon name="circle-alert" size={16} /> {confirmDialog.message}</p>
+              <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                <button onClick={() => setConfirmDialog(null)}>Cancel</button>
+                <button
+                  className="danger-solid"
+                  onClick={() => {
+                    confirmDialog.onConfirm()
+                    setConfirmDialog(null)
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Presence>
 
-      {toast && (
-        <div className={`toast ${toast.type === 'error' ? 'toast-error' : 'toast-success'}`}>
-          {toast.message}
-        </div>
-      )}
+      <Presence when={Boolean(toast)}>
+        {toast && (
+          <div key={toast.id} className={`toast ${toast.type === 'error' ? 'toast-error' : 'toast-success'}`} role="status">
+            <Icon name={toast.type === 'error' ? 'circle-alert' : 'circle-check'} size={15} />
+            {toast.message}
+          </div>
+        )}
+      </Presence>
 
     </div>
   )

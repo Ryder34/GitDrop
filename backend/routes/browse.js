@@ -1,8 +1,11 @@
 import express from 'express'
+import fs from 'fs'
 import os from 'os'
+import path from 'path'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
 import { listDirectory } from '../utils/listDir.js'
+import { isPathAllowed } from './fs.js'
 
 const router = express.Router()
 
@@ -45,7 +48,16 @@ router.get('/:owner/:repo/download', async (req, res) => {
   if (!filePath) {
     return res.status(400).json({ error: 'path is required' })
   }
-  const targetDir = saveTo || os.homedir()  
+  // Resolve symlinks too; otherwise a link inside an allowed root can point outside it.
+  let targetDir
+  try {
+    targetDir = fs.realpathSync(path.resolve(saveTo || os.homedir()))
+  } catch {
+    return res.status(400).json({ error: 'Destination folder not found' })
+  }
+  if (!isPathAllowed(targetDir)) {
+    return res.status(400).json({ error: 'Destination path not allowed' })
+  }
 
   const octokit = new Octokit({ auth: config.token })
 
@@ -65,9 +77,15 @@ router.get('/:owner/:repo/download', async (req, res) => {
     const fileRes = await fetch(data.download_url)
     if (!fileRes.ok) throw new Error('Failed to fetch file content')
 
-    const fs = await import('fs')
-    const path = await import('path')
-    const targetPath = path.join(targetDir, data.name)
+    const targetPath = path.join(targetDir, path.basename(data.name))
+    if (!isPathAllowed(targetPath)) {
+      return res.status(400).json({ error: 'Destination path not allowed' })
+    }
+    // Don't follow a symlink at the file name either.
+    const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false })
+    if (existing?.isSymbolicLink()) {
+      return res.status(400).json({ error: 'Destination path not allowed' })
+    }
 
     const fileStream = fs.createWriteStream(targetPath)
     await new Promise((resolve, reject) => {
