@@ -4,13 +4,17 @@ GitDrop is a locally run web application that turns a GitHub repository into per
 
 ## What it does
 
-GitDrop connects to GitHub using a personal access token and provides a GitHub-style interface for uploading and browsing files.
-
-**Uploading** — Select or create a repository and destination folder, then upload individual files or entire folders recursively while preserving their structure. Smaller files are committed directly, while large files and videos are uploaded as release assets. Conflicts are detected beforehand, with options to overwrite, keep both, or skip. Unchanged files are skipped automatically, and upload progress is shown in real time.
+**Uploading** — Select or create a repository and destination folder, then upload individual files or entire folders recursively while preserving their structure. Smaller files are committed directly, while large files and videos are uploaded as release assets. Conflicts are detected beforehand, with options to overwrite, keep both, or skip. Unchanged files are skipped automatically, and upload progress is shown in real time. Files can also be dragged and dropped onto the upload card; they are added to the upload queue.
 
 **Browsing and retrieval** — Browse repository contents and release assets with search, bulk download, and bulk delete with confirmation.
 
 **Branches** — Browse existing branches or upload to them, and create new branches directly from the interface.
+
+**Account** — Click the connected account pill in the header to switch to another GitHub account with a new personal access token.
+
+## Using GitDrop
+
+Connect a personal access token with the `repo` scope, pick a repository and branch, then upload files (or drag them onto the card) or open **Browse remote** to manage what is stored.
 
 ## Who this is for
 
@@ -22,7 +26,7 @@ Please open an issue with what you tried, what you expected, and what happened. 
 
 ## License and usage
 
-For personal and educational use only, provided as-is without warranty. All rights are reserved. Redistribution, modification, or commercial use beyond personal, non-commercial purposes requires permission.
+For personal and educational use only, provided as-is without warranty. Redistribution, modification, or commercial use beyond personal, non-commercial purposes requires permission.
 
 Copyright © 2026 me. All rights reserved.
 
@@ -32,29 +36,8 @@ Copyright © 2026 me. All rights reserved.
 
 ```
 gitdrop/
-├── backend/
-│   ├── server.js
-│   ├── config.js
-│   ├── limits.js
-│   ├── routes/
-│   │   ├── auth.js
-│   │   ├── repos.js
-│   │   ├── tree.js
-│   │   ├── fs.js
-│   │   ├── plan.js
-│   │   ├── upload.js
-│   │   ├── release.js
-│   │   ├── browse.js
-│   │   └── progress.js
-│   └── utils/
-│       ├── blobHash.js
-│       ├── walkFolder.js
-│       └── progressTracker.js
-└── frontend/
-    ├── src/
-    │   ├── App.jsx
-    │   └── App.css
-    └── vite.config.js
+├── backend/   Express API for GitHub auth, planning, uploads, releases, browsing and local files
+└── frontend/  React + Vite interface
 ```
 
 ## Setup
@@ -71,41 +54,23 @@ git clone <repository-url>
 cd gitdrop
 ```
 
-### 2. Install the backend
+### 2. Install dependencies
+
+From the project root:
 
 ```bash
-cd backend
-npm install
+npm run setup
 ```
 
-### 3. Install the frontend
+### 3. Run the app
 
 ```bash
-cd ../frontend
-npm install
-```
-
-### 4. Start the backend
-
-```bash
-cd ../backend
-node --watch server.js
-```
-
-The backend runs at `http://127.0.0.1:3001`.
-
-### 5. Start the frontend
-
-In a separate terminal:
-
-```bash
-cd frontend
 npm run dev
 ```
 
-The application will be available at `http://localhost:5173`.
+This starts the backend at `http://127.0.0.1:7317` and the frontend at `http://localhost:5173`. You can also run them separately with `npm run dev` inside `backend/` and `frontend/`.
 
-### 6. Connect a GitHub account
+### 4. Connect a GitHub account
 
 On first load, generate a personal access token from GitHub under **Settings → Developer settings → Personal access tokens → Tokens (classic)**, with the `repo` scope checked. Paste this token into the connect screen to begin using the application.
 
@@ -113,4 +78,4 @@ The token is stored locally in a configuration file outside the project director
 
 ## Windows setup
 
-This code base was written for linux based systems but still `No code changes` are required — paths are handled with Node's cross-platform path module throughout. Use PowerShell or Command Prompt in place of bash for the setup commands above.
+This code base was written for Linux-based systems, but no code changes are required on other platforms — paths are handled with Node's cross-platform path module throughout. Use PowerShell or Command Prompt in place of bash for the setup commands above.

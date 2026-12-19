@@ -371,6 +371,13 @@ function App() {
   const toastIdRef = useRef(0)
   const modalRef = useRef(null)
   const modalReturnFocusRef = useRef(null)
+  const [dragActive, setDragActive] = useState(false)
+  const [dropBusy, setDropBusy] = useState(false)
+  const dragDepthRef = useRef(0)
+  const dropBatchRef = useRef(null)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [changingAccount, setChangingAccount] = useState(false)
+  const accountRef = useRef(null)
 
   const authShown = useDelayedFlag(authLoading)
   const reposShown = useDelayedFlag(connected && reposLoading)
@@ -436,6 +443,29 @@ function App() {
       modalReturnFocusRef.current?.focus?.()
     }
   }, [confirmDialog])
+
+  // Close the account menu on outside click or Escape.
+  useEffect(() => {
+    if (!accountOpen) return
+    function handlePointerDown(event) {
+      if (!accountRef.current?.contains(event.target)) {
+        setAccountOpen(false)
+        setChangingAccount(false)
+      }
+    }
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        setAccountOpen(false)
+        setChangingAccount(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [accountOpen])
 
   useEffect(() => {
     if (!connected) return
@@ -563,11 +593,19 @@ function App() {
     setToast({ id: ++toastIdRef.current, message, type })
     toastTimerRef.current = setTimeout(() => setToast(null), 3000)
   }
+
+  function cleanupDropBatch() {
+    const batch = dropBatchRef.current
+    if (!batch) return
+    dropBatchRef.current = null
+    fetch(`/api/fs/drop/${batch}`, { method: 'DELETE' }).catch(() => {})
+  }
   
   async function handleConnect(e) {
     e.preventDefault()
     setError('')
     setConnecting(true)
+    const switchingAccount = connected
     try {
       const res = await fetch('/api/auth', {
         method: 'POST',
@@ -578,6 +616,14 @@ function App() {
       if (res.ok) {
         setConnected(true)
         setUsername(data.username)
+        setToken('')
+        setAccountOpen(false)
+        setChangingAccount(false)
+        if (switchingAccount) {
+          // A new account means every repo/branch/queue state is stale.
+          window.location.reload()
+          return
+        }
         showToast(`Connected as ${data.username}`)
       } else {
         setError(data.error)
@@ -677,6 +723,7 @@ function App() {
       setUploadResult({ success: true, url: null, skipped: true })
       setConflicts(null)
       setSelectedFiles([])
+      cleanupDropBatch()
       return
     }
 
@@ -780,6 +827,7 @@ function App() {
       setUploadResult({ success: true, commitUrl: results.commitUrl, releaseUrl: results.releaseUrl })
       showToast(`Uploaded ${filesToUpload.length} file(s) successfully`)
       setSelectedFiles([])
+      cleanupDropBatch()
     }
   }
 
@@ -957,6 +1005,93 @@ function App() {
     if (exists) {
       showToast(`Removed "${item.name}" from queue`)
     }
+  }
+
+  function hasDraggedFiles(event) {
+    return Array.from(event.dataTransfer?.types || []).includes('Files')
+  }
+
+  function handleDragEnter(event) {
+    if (!canDrop || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setDragActive(true)
+  }
+
+  function handleDragOver(event) {
+    if (!canDrop || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+
+  function handleDragLeave() {
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0 || !canDrop) {
+      dragDepthRef.current = 0
+      setDragActive(false)
+    }
+  }
+
+  async function handleDrop(event) {
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDragActive(false)
+
+    if (activeTab !== 'upload') return
+    if (!selectedRepo || !branch) {
+      showToast('Select a repository and branch first', 'error')
+      return
+    }
+    if (uploadBusy) {
+      showToast('Wait for the current upload to finish', 'error')
+      return
+    }
+    if (conflicts) {
+      showToast('Resolve the pending conflicts first', 'error')
+      return
+    }
+
+    const dropped = [...(event.dataTransfer?.files || [])]
+    if (dropped.length === 0) {
+      showToast('Only files can be dropped here', 'error')
+      return
+    }
+
+    const batch = crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    dropBatchRef.current = batch
+    setDropBusy(true)
+    const saved = []
+    try {
+      for (const file of dropped) {
+        const res = await fetch('/api/fs/drop', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-drop-batch': batch,
+            'x-drop-rel': encodeURIComponent(file.name),
+          },
+          body: file,
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || `Could not save "${file.name}"`)
+        saved.push({ path: data.path, name: data.name, size: data.size })
+      }
+    } catch (err) {
+      cleanupDropBatch()
+      showToast(err.message, 'error')
+      return
+    } finally {
+      setDropBusy(false)
+    }
+
+    const existing = new Set(selectedFiles.map((f) => f.path))
+    const newOnes = saved.filter((f) => !existing.has(f.path))
+    const combined = [...selectedFiles, ...newOnes]
+    setSelectedFiles(combined)
+    setUploadResult(null)
+    const names = newOnes.map((f) => f.name)
+    const label = names.length <= 3 ? names.map((n) => `"${n}"`).join(', ') : `${names.length} files`
+    showToast(`Dropped ${label} - added to queue`)
   }
 
   async function loadRemotePath(path) {
@@ -1219,6 +1354,7 @@ function App() {
       setSelectedFiles([])
       setUploadResult(null)
       setConflicts(null)
+      cleanupDropBatch()
       showToast('Queue cleared')
     })
   }
@@ -1418,7 +1554,8 @@ function App() {
   }
 
   const remoteBusy = Boolean(remoteAction)
-  const uploadBusy = checking || uploading || Boolean(walkingFolderPath)
+  const uploadBusy = checking || uploading || Boolean(walkingFolderPath) || dropBusy
+  const canDrop = activeTab === 'upload' && Boolean(selectedRepo) && Boolean(branch) && !uploadBusy
   const remoteActionKey = remoteAction?.key
   const filteredBrowseItems = browseItems.filter((item) =>
     item.name.toLowerCase().includes(browseSearchTerm.toLowerCase())
@@ -1449,9 +1586,74 @@ function App() {
       <AppBackdrop />
       <header className="app-header">
         <h1><span className="brand-mark"><Icon name="git-branch" size={28} /></span> GitDrop</h1>
-        <p className="connected-line">
-          Connected as <strong style={{ color: 'var(--fg-default)' }}>{username}</strong>
-        </p>
+        <div className="account-menu" ref={accountRef}>
+          <button
+            type="button"
+            className="connected-line account-trigger"
+            aria-haspopup="true"
+            aria-expanded={accountOpen}
+            onClick={() => {
+              setError('')
+              setChangingAccount(false)
+              setAccountOpen((open) => !open)
+            }}
+          >
+            Connected as <strong>{username}</strong>
+            <Icon name="arrow-up" size={11} className="account-chevron" />
+          </button>
+          {accountOpen && (
+            <div className="account-popover">
+              {changingAccount ? (
+                <form className="account-form" onSubmit={handleConnect}>
+                  <label className="field-label" htmlFor="switch-token">Personal access token</label>
+                  <input
+                    id="switch-token"
+                    type="password"
+                    placeholder="Paste your token"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    autoFocus
+                  />
+                  <div className="account-form-actions">
+                    <button type="submit" className="primary" disabled={connecting}>
+                      {connecting ? <><span className="spinner" /> Connecting...</> : 'Connect'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => {
+                        setChangingAccount(false)
+                        setToken('')
+                        setError('')
+                      }}
+                      disabled={connecting}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  {error && <p className="status-error account-error" role="alert">{error}</p>}
+                </form>
+              ) : (
+                <>
+                  <p className="account-popover-head">Signed in as <strong>{username}</strong></p>
+                  <button
+                    type="button"
+                    className="account-action"
+                    onClick={() => {
+                      setToken('')
+                      setError('')
+                      setChangingAccount(true)
+                    }}
+                  >
+                    <Icon name="refresh" size={14} /> Change account
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </header>
       <span className="sr-only" role="status">{liveStatus}</span>
 
@@ -1658,7 +1860,20 @@ function App() {
           )}
         </aside>
 
-        <main className="card content-card">
+        <main
+          className={`card content-card${dragActive ? ' is-drop-target' : ''}`}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          {dragActive && (
+            <div className="drop-overlay" aria-hidden="true">
+              <span className="drop-overlay-icon"><Icon name="upload" size={26} /></span>
+              <strong>Drop to upload</strong>
+              <span>Files are queued and sent to {branch}.</span>
+            </div>
+          )}
           {!selectedRepo && (
             <div className="empty-state">
               <span className="empty-icon"><Icon name="inbox" size={30} /></span>
@@ -1680,6 +1895,10 @@ function App() {
 
           {activeTab === 'upload' && selectedRepo && (
             <div className="tab-content" aria-busy={branchesLoading || foldersLoading || uploadBusy}>
+            <div className="drop-hint">
+              {dropBusy ? <span className="spinner" /> : <Icon name="upload" size={14} />}
+              <span>{dropBusy ? 'Adding dropped files...' : 'Drag and drop files anywhere on this card to upload'}</span>
+            </div>
           <div className="path-row">
             <Icon name="map-pin" size={15} /> /{currentPath}
             {currentPath && (

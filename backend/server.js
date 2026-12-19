@@ -26,6 +26,6 @@ app.use('/api/release',releaseRoute);
 app.use('/api/browse',browseRoute);
 app.use('/api/progress', progressRoute);
 
-app.listen(3001, '127.0.0.1', () => {
-  console.log('Server running on http://127.0.0.1:3001')
+app.listen(7317, '127.0.0.1', () => {
+  console.log('Server running on http://127.0.0.1:7317')
 });
