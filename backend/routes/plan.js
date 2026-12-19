@@ -6,7 +6,8 @@ import { readConfig } from '../config.js'
 import { gitBlobHash } from '../utils/blobHash.js'
 import { routeFile } from '../limits.js'
 import { listDirectory } from '../utils/listDir.js'
-import { assignLocations } from '../utils/layout.js'
+import { assignLocations, isSafeTreePath } from '../utils/layout.js'
+import { resolveAllowedFile } from './fs.js'
 
 const router = express.Router()
 
@@ -19,15 +20,37 @@ router.post('/', async (req, res) => {
   }
 
   const { owner, repo, branch, files } = req.body
+  const validRequest =
+    typeof owner === 'string' && owner &&
+    typeof repo === 'string' && repo &&
+    typeof branch === 'string' && branch &&
+    Array.isArray(files) &&
+    files.every(
+      (f) =>
+        f &&
+        typeof f.path === 'string' &&
+        typeof f.name === 'string' && f.name &&
+        isSafeTreePath(f.targetPath)
+    )
+  if (!validRequest) {
+    return res.status(400).json({ error: 'Invalid upload request' })
+  }
+
   const octokit = new Octokit({ auth: config.token })
 
   try {
-    // Route each file first (size/type based), and split off anything too big to hash
-    const routed = files.map((file) => {
-      const size = fs.statSync(file.path).size
+    // Route each file first (size/type based), and split off anything too big to hash.
+    // Only files inside allowed local folders may be read.
+    const routed = []
+    for (const file of files) {
+      const resolvedPath = resolveAllowedFile(file.path)
+      if (!resolvedPath) {
+        return res.status(400).json({ error: 'File not found or outside allowed folders' })
+      }
+      const size = fs.statSync(resolvedPath).size
       const method = routeFile(size, file.name)
-      return { ...file, size, method }
-    })
+      routed.push({ ...file, path: resolvedPath, size, method })
+    }
 
     const blocked = routed.filter((f) => f.method === 'blocked')
     const releasePending = routed.filter((f) => f.method === 'release')
@@ -93,6 +116,9 @@ router.post('/', async (req, res) => {
     console.error(err)
     if (err.status === 404) {
       return res.status(404).json({ error: 'Repository not found — it may have been deleted or renamed' })
+    }
+    if (err.status === 422) {
+      return res.status(422).json({ error: err.message })
     }
     res.status(500).json({ error: err.message || 'Failed to check conflicts' })
   }

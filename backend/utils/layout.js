@@ -3,6 +3,14 @@ import { posix } from 'path'
 export const PER_PART = 900
 const PART_RE = /^part-(\d{3})$/
 
+// Repository paths from the client must stay relative and simple.
+export function isSafeTreePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.length > 1024) return false
+  if (filePath.includes('\0') || filePath.includes('\\')) return false
+  if (filePath.startsWith('/') || filePath.endsWith('/')) return false
+  return filePath.split('/').every((part) => part && part !== '.' && part !== '..')
+}
+
 // Assigns commit-path files to flat paths or part-NNN folders.
 // listFolder(dirPath) must return a Map of name -> remote entry ({ name, path, type, sha }).
 // Files already on GitHub are never moved; new files only go to parts when the

@@ -8,20 +8,60 @@ import { walkFolder } from '../utils/walkFolder.js'
 import { RELEASE_ASSET_MAX_BYTES } from '../limits.js'
 
 const router = express.Router()
-const allowedRoots = [
-  os.homedir(),
-  '/media',
-  '/mnt',
-  '/run/media',
-  `/run/user/${process.getuid()}/gvfs`,
-]
 
-const DROP_ROOT = path.join(os.homedir(), '.gitdrop', 'drops')
-const DROP_MAX_AGE_MS = 24 * 60 * 60 * 1000
+function realOrResolved(target) {
+  try {
+    return fs.realpathSync(target)
+  } catch {
+    return path.resolve(target)
+  }
+}
+
+// process.getuid does not exist on Windows, so only add the Linux gvfs folder there.
+const rootCandidates = [os.homedir(), '/media', '/mnt', '/run/media']
+if (typeof process.getuid === 'function') {
+  rootCandidates.push(`/run/user/${process.getuid()}/gvfs`)
+}
+const allowedRoots = rootCandidates.map(realOrResolved)
+
+// Works with POSIX and Windows rules when given path.posix / path.win32 in tests.
+export function isPathInside(root, target, pathImpl = path) {
+  const rel = pathImpl.relative(root, target)
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${pathImpl.sep}`) && !pathImpl.isAbsolute(rel))
+  )
+}
 
 export function isPathAllowed(resolved) {
-  return allowedRoots.some((root) => resolved === root || resolved.startsWith(root + '/'))
+  return allowedRoots.some((root) => isPathInside(root, resolved))
 }
+
+// Resolve the path to its real location, then check it stays inside an allowed root.
+// This stops symlinks from escaping allowed folders.
+export function resolveAllowedPath(inputPath) {
+  if (typeof inputPath !== 'string' || !inputPath) return null
+  let real
+  try {
+    real = fs.realpathSync(inputPath)
+  } catch {
+    return null
+  }
+  return isPathAllowed(real) ? real : null
+}
+
+export function resolveAllowedFile(filePath) {
+  const real = resolveAllowedPath(filePath)
+  if (!real) return null
+  try {
+    return fs.statSync(real).isFile() ? real : null
+  } catch {
+    return null
+  }
+}
+
+const DROP_ROOT = path.join(realOrResolved(os.homedir()), '.gitdrop', 'drops')
+const DROP_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 // ponytail: lazy flat temp area; a real cleanup job if drops ever need to survive restarts.
 async function cleanupOldDrops() {
@@ -58,28 +98,34 @@ function resolveDropPath(batch, relative) {
 
 router.get('/list', (req, res) => {
   const requestedPath = req.query.path || os.homedir()
-  const resolved = path.resolve(requestedPath)
+  const resolved = resolveAllowedPath(String(requestedPath))
 
-  // Security: don't allow escaping outside the home directory
-  if (!isPathAllowed(resolved)) {
-    return res.status(400).json({ error: 'Path not allowed' })
+  // Security: don't allow escaping outside the allowed roots, including via symlinks
+  if (!resolved) {
+    return res.status(400).json({ error: 'Path not allowed or does not exist' })
   }
 
   try {
     const entries = fs.readdirSync(resolved, { withFileTypes: true })
-    const items = entries
-      .filter((e) => !e.name.startsWith('.')) // hide dotfiles/folders
-      .map((e) => {
-        const fullPath = path.join(resolved, e.name)
-        const isDir = e.isDirectory()
-        return {
+    const items = []
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue // hide dotfiles/folders
+      const fullPath = path.join(resolved, e.name)
+      try {
+        if (e.isSymbolicLink() && !resolveAllowedPath(fullPath)) continue
+        const stat = fs.statSync(fullPath)
+        const isDir = stat.isDirectory()
+        items.push({
           name: e.name,
           path: fullPath,
           isDir,
-          size: isDir ? null : fs.statSync(fullPath).size,
-        }
-      })
-      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
+          size: isDir ? null : stat.size,
+        })
+      } catch {
+        // Broken symlink or entry that vanished — skip it instead of failing the folder
+      }
+    }
+    items.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
 
     res.json({ path: resolved, items })
   } catch (err) {
@@ -101,9 +147,9 @@ router.get('/walk', (req, res) => {
     return res.status(400).json({ error: 'path is required' })
   }
 
-  const resolved = path.resolve(requestedPath)
-  if (!isPathAllowed(resolved)) {
-    return res.status(400).json({ error: 'Path not allowed' })
+  const resolved = resolveAllowedPath(requestedPath)
+  if (!resolved) {
+    return res.status(400).json({ error: 'Path not allowed or does not exist' })
   }
 
   try {

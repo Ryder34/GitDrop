@@ -10,19 +10,27 @@ router.get('/', async (req, res) => {
     return res.status(401).json({ error: 'Not connected' })
   }
   const octokit = new Octokit({ auth: config.token })
-  const repos = await octokit.paginate(octokit.repos.listForAuthenticatedUser, {
-    per_page: 100,
-    sort: 'pushed',
-  })
-  res.json(
-    repos.map((r) => ({
-      id: r.id,
-      name: r.name,
-      fullName: r.full_name,
-      private: r.private,
-      defaultBranch: r.default_branch,
-    }))
-  )
+  try {
+    const repos = await octokit.paginate(octokit.repos.listForAuthenticatedUser, {
+      per_page: 100,
+      sort: 'pushed',
+    })
+    res.json(
+      repos.map((r) => ({
+        id: r.id,
+        name: r.name,
+        fullName: r.full_name,
+        private: r.private,
+        defaultBranch: r.default_branch,
+      }))
+    )
+  } catch (err) {
+    console.error(err)
+    if (err.status === 401) {
+      return res.status(401).json({ error: 'GitHub token is invalid or expired' })
+    }
+    res.status(500).json({ error: err.message || 'Failed to list repositories' })
+  }
 })
 
 router.post('/', async (req, res) => {
@@ -32,8 +40,14 @@ router.post('/', async (req, res) => {
   }
 
   const { name, description, isPrivate } = req.body
-  if (!name) {
+  if (typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'Repository name is required' })
+  }
+  if (description !== undefined && typeof description !== 'string') {
+    return res.status(400).json({ error: 'Description must be a string' })
+  }
+  if (isPrivate !== undefined && typeof isPrivate !== 'boolean') {
+    return res.status(400).json({ error: 'isPrivate must be a boolean' })
   }
 
   const octokit = new Octokit({ auth: config.token })
@@ -102,8 +116,13 @@ router.post('/:owner/:repo/branches', async (req, res) => {
   const { owner, repo } = req.params
   const { name, fromBranch } = req.body
 
-  if (!name) {
-    return res.status(400).json({ error: 'Branch name is required' })
+  if (
+    typeof name !== 'string' ||
+    !name.trim() ||
+    typeof fromBranch !== 'string' ||
+    !fromBranch.trim()
+  ) {
+    return res.status(400).json({ error: 'Branch name and source branch are required' })
   }
 
   const octokit = new Octokit({ auth: config.token })

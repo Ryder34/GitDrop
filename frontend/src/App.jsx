@@ -95,11 +95,18 @@ function AppBackdrop() {
 // arrow keys move a highlight over the list, Enter/Space chooses, Escape closes.
 function Select({ id, value, options, onChange, placeholder = '', disabled = false, align = 'left' }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
   const rootRef = useRef(null)
+  const inputRef = useRef(null)
   const menuId = useId()
   const selectedIndex = options.findIndex((option) => option.value === value)
   const selected = selectedIndex >= 0 ? options[selectedIndex] : null
+  const normalizedQuery = query.trim().toLowerCase()
+  const filtered = normalizedQuery
+    ? options.filter((option) => option.label.toLowerCase().includes(normalizedQuery))
+    : options
+  const activeOption = filtered[activeIndex]
 
   // Close on any click outside the dropdown, or on Escape.
   useEffect(() => {
@@ -119,6 +126,7 @@ function Select({ id, value, options, onChange, placeholder = '', disabled = fal
   }, [open])
 
   function openMenu() {
+    setQuery('')
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
     setOpen(true)
   }
@@ -127,11 +135,13 @@ function Select({ id, value, options, onChange, placeholder = '', disabled = fal
     if (!option) return
     onChange(option.value)
     setOpen(false)
+    inputRef.current?.blur()
   }
 
   function handleKeyDown(event) {
     if (event.key === 'Escape') {
       setOpen(false)
+      inputRef.current?.blur()
       return
     }
     if (!open) {
@@ -144,51 +154,75 @@ function Select({ id, value, options, onChange, placeholder = '', disabled = fal
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setActiveIndex((index) => Math.min(options.length - 1, Math.max(0, index + step)))
-    } else if (event.key === 'Enter' || event.key === ' ') {
+      setActiveIndex((index) => Math.min(filtered.length - 1, Math.max(0, index + step)))
+    } else if (event.key === 'Enter') {
       event.preventDefault()
-      choose(options[activeIndex])
+      choose(activeOption)
     } else if (event.key === 'Tab') {
       setOpen(false)
     }
   }
 
+  function handleSearch(event) {
+    setQuery(event.target.value)
+    setActiveIndex(0)
+  }
+
   return (
     <div ref={rootRef} className={`custom-select${open ? ' is-open' : ''}${align === 'right' ? ' align-right' : ''}`}>
-      <button
-        type="button"
-        id={id}
-        className="custom-select-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        aria-activedescendant={open && activeIndex >= 0 ? `${menuId}-${activeIndex}` : undefined}
-        disabled={disabled}
-        onClick={() => (open ? setOpen(false) : openMenu())}
-        onKeyDown={handleKeyDown}
+      <div
+        className="custom-select-trigger custom-select-trigger-input"
+        onClick={() => inputRef.current?.focus()}
       >
-        <span className={`custom-select-value${selected ? '' : ' is-placeholder'}`}>
-          {selected ? selected.label : placeholder}
-        </span>
+        <Icon name="search" size={13} />
+        <input
+          ref={inputRef}
+          id={id}
+          type="text"
+          role="combobox"
+          value={open ? query : (selected ? selected.label : '')}
+          placeholder={selected ? selected.label : placeholder}
+          readOnly={!open}
+          disabled={disabled}
+          onChange={handleSearch}
+          onKeyDown={handleKeyDown}
+          onFocus={() => {
+            if (!open) openMenu()
+          }}
+          onClick={() => {
+            if (!open) openMenu()
+          }}
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          aria-activedescendant={open && activeOption ? `${menuId}-${activeIndex}` : undefined}
+          aria-autocomplete="list"
+          autoComplete="off"
+          spellCheck={false}
+        />
         <Icon name="arrow-up" size={12} className="custom-select-chevron" />
-      </button>
+      </div>
       {open && (
-        <ul id={menuId} className="custom-select-menu" role="listbox">
-          {options.map((option, index) => (
-            <li
-              key={option.value}
-              id={`${menuId}-${index}`}
-              role="option"
-              aria-selected={option.value === value}
-              className={`custom-select-option${index === activeIndex ? ' is-active' : ''}`}
-              onMouseEnter={() => setActiveIndex(index)}
-              onClick={() => choose(option)}
-            >
-              <span>{option.label}</span>
-              {option.value === value && <Icon name="circle-check" size={13} />}
-            </li>
-          ))}
-        </ul>
+        <div className="custom-select-menu">
+          <ul id={menuId} className="custom-select-options" role="listbox">
+            {filtered.map((option, index) => (
+              <li
+                key={option.value}
+                id={`${menuId}-${index}`}
+                role="option"
+                aria-selected={option.value === value}
+                className={`custom-select-option${index === activeIndex ? ' is-active' : ''}`}
+                onMouseEnter={() => setActiveIndex(index)}
+                onClick={() => choose(option)}
+              >
+                <span>{option.label}</span>
+                {option.value === value && <Icon name="circle-check" size={13} />}
+              </li>
+            ))}
+            {filtered.length === 0 && (
+              <li className="custom-select-empty" role="presentation">No matches</li>
+            )}
+          </ul>
+        </div>
       )}
     </div>
   )
@@ -690,10 +724,10 @@ function App() {
         }
 
         newReleaseId = releaseData.releaseId
-        const releaseStatusByName = new Map(releaseData.results.map((r) => [r.name, r.status]))
-        releaseResults = releasePendingFiles.map((f) => ({
+        // Release checks return results in the same order as the files sent.
+        releaseResults = releasePendingFiles.map((f, i) => ({
           ...f,
-          status: releaseStatusByName.get(f.name),
+          status: releaseData.results?.[i]?.status,
         }))
       }
 
@@ -842,7 +876,7 @@ function App() {
       }
       if (result.status === 'identical') continue
 
-      const decision = decisions[result.name] || 'skip'
+      const decision = decisions[result.targetPath] || 'skip'
       if (decision === 'overwrite') {
         filesToUpload.push(result)
       } else if (decision === 'keep-both') {
@@ -890,6 +924,12 @@ function App() {
     setReleaseError('')
     setSelectedRemoteFiles([])
     setDownloadStatus(null)
+    // A queued upload and its conflict choices belong to the previous repo.
+    setSelectedFiles([])
+    setConflicts(null)
+    setDecisions({})
+    setUploadResult(null)
+    cleanupDropBatch()
   }
 
   async function handleCreateRepo(e) {
@@ -938,6 +978,9 @@ function App() {
       setBranches((prev) => [...prev, data.name])
       setFoldersLoading(true)
       setBranch(data.name)
+      setConflicts(null)
+      setDecisions({})
+      setUploadResult(null)
       setShowNewBranchForm(false)
       setNewBranchName('')
       showToast(`Branch "${data.name}" created`)
@@ -995,14 +1038,13 @@ function App() {
 
   function toggleFileSelect(item) {
     setUploadResult(null)
-    const exists = selectedFiles.find((f) => f.path === item.path)
+    const wasQueued = selectedFiles.some((f) => f.path === item.path)
     setSelectedFiles((prev) => {
-      if (exists) {
-        return prev.filter((f) => f.path !== item.path)
-      }
-      return [...prev, item]
+      // Check the latest queue inside the updater so fast repeated clicks can't add duplicates.
+      const exists = prev.some((f) => f.path === item.path)
+      return exists ? prev.filter((f) => f.path !== item.path) : [...prev, item]
     })
-    if (exists) {
+    if (wasQueued) {
       showToast(`Removed "${item.name}" from queue`)
     }
   }
@@ -1048,6 +1090,13 @@ function App() {
     }
     if (conflicts) {
       showToast('Resolve the pending conflicts first', 'error')
+      return
+    }
+
+    // Browsers expose dropped folders as one placeholder File entry; reject those clearly.
+    const droppedItems = [...(event.dataTransfer?.items || [])]
+    if (droppedItems.some((item) => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)) {
+      showToast('Folders cannot be dropped yet — use Browse files to add a folder', 'error')
       return
     }
 
@@ -1777,6 +1826,9 @@ function App() {
                 setFoldersLoading(true)
                 setBranch(value)
                 setSelectedRemoteFiles([])
+                setConflicts(null)
+                setDecisions({})
+                setUploadResult(null)
                 if (activeTab === 'browse') {
                   setRemoteLoading(true)
                   setReleaseLoading(true)
@@ -2174,9 +2226,9 @@ function App() {
                       {conflicts
                         .filter((c) => c.status !== 'new' && c.status !== 'identical')
                         .map((c) => (
-                          <li key={c.name}>
+                          <li key={c.targetPath}>
                             <span className="file-row-left">
-                              {c.name}
+                              {c.targetPath}
                               <span className="file-size">({c.method})</span>
                             </span>
                             {c.status === 'blocked' && (
@@ -2187,7 +2239,7 @@ function App() {
                             )}
                             {c.status === 'conflict' && (
                               <Select
-                                value={decisions[c.name] || 'skip'}
+                                value={decisions[c.targetPath] || 'skip'}
                                 align="right"
                                 disabled={uploadBusy}
                                 options={[
@@ -2196,7 +2248,7 @@ function App() {
                                   { value: 'keep-both', label: 'Keep both' },
                                 ]}
                                 onChange={(value) =>
-                                  setDecisions((prev) => ({ ...prev, [c.name]: value }))
+                                  setDecisions((prev) => ({ ...prev, [c.targetPath]: value }))
                                 }
                               />
                             )}

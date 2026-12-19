@@ -37,6 +37,9 @@ router.get('/:owner/:repo', async (req, res) => {
       // Empty repo or path doesn't exist yet — treat as no subfolders
       return res.json({ folders: [], branch: branch || null })
     }
+    if (err.status === 422) {
+      return res.status(422).json({ error: err.message })
+    }
     res.status(500).json({ error: 'Failed to read repo contents' })
   }
 })

@@ -5,6 +5,7 @@ import { readConfig } from '../config.js'
 
 import { getOrCreateJob, cleanupJob, createTrackedStream } from '../utils/progressTracker.js'
 import { withRetry } from '../utils/retry.js'
+import { resolveAllowedFile } from './fs.js'
 
 const router = express.Router()
 const RELEASE_TAG = 'gitdrop-storage'
@@ -52,6 +53,16 @@ async function deleteStarterAssets(octokit, owner, repo, assets) {
   return live
 }
 
+// Release responses can cap their embedded assets array, so always page through the endpoint.
+async function listReleaseAssets(octokit, owner, repo, releaseId) {
+  return octokit.paginate(octokit.repos.listReleaseAssets, {
+    owner,
+    repo,
+    release_id: releaseId,
+    per_page: 100,
+  })
+}
+
 // Finds the GitDrop release, creating it if it doesn't exist yet.
 async function getOrCreateRelease(octokit, owner, repo) {
   try {
@@ -86,19 +97,29 @@ router.post('/check', async (req, res) => {
   }
 
   const { owner, repo, files } = req.body
+  if (
+    typeof owner !== 'string' || !owner ||
+    typeof repo !== 'string' || !repo ||
+    !Array.isArray(files) ||
+    !files.every((f) => f && typeof f.name === 'string' && f.name)
+  ) {
+    return res.status(400).json({ error: 'Invalid release check request' })
+  }
   const octokit = new Octokit({ auth: config.token })
 
   try {
     const release = await getOrCreateRelease(octokit, owner, repo)
-    const assets = await deleteStarterAssets(octokit, owner, repo, release.assets || [])
-    const existingByName = new Map(assets.map((a) => [a.name, a]))
+    const allAssets = await listReleaseAssets(octokit, owner, repo, release.id)
+    const assets = await deleteStarterAssets(octokit, owner, repo, allAssets)
+    const takenNames = new Set(assets.map((a) => a.name))
 
     const results = files.map((file) => {
       const sanitizedName = sanitizeAssetName(file.name)
-      const existing = existingByName.get(sanitizedName)
+      const exists = takenNames.has(sanitizedName)
+      takenNames.add(sanitizedName) // a second file with the same name in one batch is a conflict too
       return {
         name: file.name,
-        status: existing ? 'conflict' : 'new',
+        status: exists ? 'conflict' : 'new',
       }
     })
 
@@ -120,8 +141,27 @@ router.post('/upload', async (req, res) => {
   const { owner, repo, releaseId, files, jobId } = req.body
   const octokit = new Octokit({ auth: config.token })
 
-  if (!releaseId || releaseId === 'null' || releaseId === 'undefined') {
+  const validReleaseId =
+    (typeof releaseId === 'number' && Number.isInteger(releaseId) && releaseId > 0) ||
+    (typeof releaseId === 'string' && /^\d+$/.test(releaseId))
+  if (!validReleaseId) {
     return res.status(400).json({ error: 'Missing valid releaseId for uploading assets.' })
+  }
+  if (
+    typeof owner !== 'string' || !owner ||
+    typeof repo !== 'string' || !repo ||
+    !Array.isArray(files) ||
+    !files.every((f) => f && typeof f.name === 'string' && f.name && typeof f.path === 'string')
+  ) {
+    return res.status(400).json({ error: 'Invalid release upload request' })
+  }
+  const preparedFiles = []
+  for (const file of files) {
+    const resolvedPath = resolveAllowedFile(file.path)
+    if (!resolvedPath) {
+      return res.status(400).json({ error: 'File not found or outside allowed folders' })
+    }
+    preparedFiles.push({ ...file, path: resolvedPath })
   }
 
   const emitter = jobId ? getOrCreateJob(jobId) : null
@@ -132,12 +172,18 @@ router.post('/upload', async (req, res) => {
       repo,
       release_id: releaseId,
     })
-    const assetsArray = await deleteStarterAssets(octokit, owner, repo, release?.assets || [])
+    const currentAssets = await listReleaseAssets(octokit, owner, repo, releaseId)
+    const assetsArray = await deleteStarterAssets(octokit, owner, repo, currentAssets)
     const existingByName = new Map(assetsArray.map((a) => [a.name, a]))
 
     const uploaded = []
-    for (const file of files) {
+    for (const file of preparedFiles) {
       const stats = fs.statSync(file.path)
+      if (stats.size === 0) {
+        const err = new Error(`"${file.name}" is empty and cannot be uploaded to Releases`)
+        err.status = 400
+        throw err
+      }
 
       let sanitizedName
       let existing
@@ -152,17 +198,18 @@ router.post('/upload', async (req, res) => {
 
       if (existing) {
         await octokit.repos.deleteReleaseAsset({ owner, repo, asset_id: existing.id })
+        existingByName.delete(sanitizedName)
 
         let stillExists = true
         let attempts = 0
         while (stillExists && attempts < 10) {
           await new Promise((resolve) => setTimeout(resolve, 1000))
-          const { data: check } = await octokit.repos.getRelease({ owner, repo, release_id: releaseId })
-          stillExists = check.assets.some((a) => a.name === sanitizedName)
+          const checkAssets = await listReleaseAssets(octokit, owner, repo, releaseId)
+          stillExists = checkAssets.some((a) => a.name === sanitizedName)
           attempts++
         }
         if (stillExists) {
-          return res.status(500).json({ error: `Could not confirm deletion of ${file.name} after 10s — try again` })
+          throw new Error(`Could not confirm deletion of ${file.name} after 10s — try again`)
         }
       }
 
@@ -183,13 +230,13 @@ router.post('/upload', async (req, res) => {
       const { data: asset } = await withRetry(
         async () => {
           if (attempt++ > 0) {
-            const { data: latest } = await octokit.repos.getRelease({ owner, repo, release_id: releaseId })
-            const finished = (latest.assets || []).find(
+            const latestAssets = await listReleaseAssets(octokit, owner, repo, releaseId)
+            const finished = latestAssets.find(
               (a) => a.name === sanitizedName && a.state === 'uploaded' && a.size === stats.size
             )
             // The previous attempt may have finished even though its response was lost.
             if (finished) return { data: finished }
-            await deleteStarterAssets(octokit, owner, repo, latest.assets || [])
+            await deleteStarterAssets(octokit, owner, repo, latestAssets)
             if (emitter) {
               emitter.emit('progress', { fileName: file.name, sent: 0, total: stats.size, percent: 0 })
             }
@@ -216,6 +263,7 @@ router.post('/upload', async (req, res) => {
         { attempts: 3, label: `release upload ${file.name}` }
       )
       uploaded.push({ name: asset.name, url: asset.browser_download_url })
+      existingByName.set(asset.name, asset)
     }
 
     if (emitter) {
@@ -230,7 +278,8 @@ router.post('/upload', async (req, res) => {
       emitter.emit('done')
       cleanupJob(jobId)
     }
-    res.status(500).json({ error: err.message || 'Release upload failed' })
+    const status = err.status === 400 ? 400 : err.status === 404 ? 404 : 500
+    res.status(status).json({ error: err.message || 'Release upload failed' })
   }
 })
 
@@ -251,7 +300,8 @@ router.get('/:owner/:repo', async (req, res) => {
       repo,
       tag: RELEASE_TAG,
     })
-    const assets = data.assets.map((a) => ({
+    const allAssets = await listReleaseAssets(octokit, owner, repo, data.id)
+    const assets = allAssets.map((a) => ({
       id: a.id,
       name: a.name,
       size: a.size,

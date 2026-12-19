@@ -20,6 +20,9 @@ export function routeFile(sizeBytes, name) {
   if (sizeBytes > COMMIT_MAX_BYTES) {
     return 'release'
   }
+  if (sizeBytes === 0) {
+    return 'commit' // GitHub Releases reject empty assets; an empty git blob is fine
+  }
   if (isVideoFile(name)) {
     return 'release' // route videos to Release even if small, per the plan
   }

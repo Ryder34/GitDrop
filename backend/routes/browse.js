@@ -1,6 +1,8 @@
 import express from 'express'
 import fs from 'fs'
 import os from 'os'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import path from 'path'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
@@ -8,6 +10,18 @@ import { listDirectory } from '../utils/listDir.js'
 import { isPathAllowed } from './fs.js'
 
 const router = express.Router()
+
+// Avoid overwriting local files (including symlinks) when a name is already taken.
+function findAvailableTarget(dir, fileName) {
+  const dot = fileName.lastIndexOf('.')
+  const base = dot > 0 ? fileName.slice(0, dot) : fileName
+  const ext = dot > 0 ? fileName.slice(dot) : ''
+  for (let i = 0; i < 1000; i++) {
+    const candidate = path.join(dir, i === 0 ? fileName : `${base} (${i})${ext}`)
+    if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return candidate
+  }
+  throw new Error('Could not find an available file name')
+}
 
 // GET /api/browse/:owner/:repo?path=&branch=
 // Lists both files and folders (unlike /api/tree, which only returns folders)
@@ -28,6 +42,9 @@ router.get('/:owner/:repo', async (req, res) => {
   } catch (err) {
     if (err.status === 404) {
       return res.json({ entries: [] })
+    }
+    if (err.status === 422) {
+      return res.status(422).json({ error: err.message })
     }
     console.error(err)
     res.status(500).json({ error: err.message || 'Failed to browse repo' })
@@ -77,33 +94,23 @@ router.get('/:owner/:repo/download', async (req, res) => {
     const fileRes = await fetch(data.download_url)
     if (!fileRes.ok) throw new Error('Failed to fetch file content')
 
-    const targetPath = path.join(targetDir, path.basename(data.name))
+    const targetPath = findAvailableTarget(targetDir, path.basename(data.name))
     if (!isPathAllowed(targetPath)) {
       return res.status(400).json({ error: 'Destination path not allowed' })
     }
-    // Don't follow a symlink at the file name either.
-    const existing = fs.lstatSync(targetPath, { throwIfNoEntry: false })
-    if (existing?.isSymbolicLink()) {
-      return res.status(400).json({ error: 'Destination path not allowed' })
-    }
 
-    const fileStream = fs.createWriteStream(targetPath)
-    await new Promise((resolve, reject) => {
-      fileRes.body.pipeTo(
-        new WritableStream({
-          write(chunk) {
-            fileStream.write(chunk)
-          },
-          close() {
-            fileStream.end()
-            resolve()
-          },
-          abort(err) {
-            reject(err)
-          },
-        })
-      ).catch(reject)
+    // 'wx' fails instead of clobbering if the name appeared in the meantime.
+    const fileStream = fs.createWriteStream(targetPath, { flags: 'wx' })
+    let opened = false
+    fileStream.on('open', () => {
+      opened = true
     })
+    try {
+      await pipeline(Readable.fromWeb(fileRes.body), fileStream)
+    } catch (err) {
+      if (opened) await fs.promises.rm(targetPath, { force: true }).catch(() => {})
+      throw err
+    }
 
     res.json({ success: true, savedTo: targetPath })
   } catch (err) {

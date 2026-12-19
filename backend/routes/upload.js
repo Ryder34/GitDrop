@@ -4,29 +4,67 @@ import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
 import { pushBlobs } from '../utils/gitPush.js'
 import { withRetry } from '../utils/retry.js'
+import { EMPTY_TREE_SHA } from '../utils/listDir.js'
+import { isSafeTreePath } from '../utils/layout.js'
+import { resolveAllowedFile } from './fs.js'
 
 const router = express.Router()
 
 const MAX_BATCH_BYTES = 200 * 1024 * 1024 // size of each git push, and the most temp disk used at once
 const MAX_BATCH_FILES = 500
 const TREE_CHUNK = 100 // tree entries per createTree call
+const LOCK_WAIT_MS = 15 * 60 * 1000 // stop waiting for a stuck upload instead of hanging forever
 
 // One upload at a time per repo+branch. Two uploads reading the same branch
 // head would otherwise fight over updateRef (non-fast-forward) and interleave
 // batches. In-process only; GitDrop runs as a single local process.
 const branchLocks = new Map()
 
-async function acquireBranchLock(key) {
-  const previous = branchLocks.get(key) || Promise.resolve()
-  let release
-  const current = new Promise((resolve) => (release = resolve))
-  const tail = previous.then(() => current)
-  branchLocks.set(key, tail)
-  await previous
-  return () => {
-    release()
-    if (branchLocks.get(key) === tail) branchLocks.delete(key)
+export function acquireBranchLock(key, waitMs = LOCK_WAIT_MS) {
+  let lock = branchLocks.get(key)
+  if (!lock) {
+    lock = { busy: false, waiters: [] }
+    branchLocks.set(key, lock)
   }
+
+  const makeRelease = () => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = lock.waiters.shift()
+      if (next) {
+        next.grant()
+      } else {
+        lock.busy = false
+        if (branchLocks.get(key) === lock) branchLocks.delete(key)
+      }
+    }
+  }
+
+  if (!lock.busy) {
+    lock.busy = true
+    return Promise.resolve(makeRelease())
+  }
+
+  return new Promise((resolve, reject) => {
+    let timer
+    const waiter = {
+      grant: () => {
+        clearTimeout(timer)
+        lock.busy = true
+        resolve(makeRelease())
+      },
+    }
+    timer = setTimeout(() => {
+      const index = lock.waiters.indexOf(waiter)
+      if (index !== -1) lock.waiters.splice(index, 1)
+      const err = new Error('Another upload to this branch is still running — try again shortly')
+      err.status = 409
+      reject(err)
+    }, waitMs)
+    lock.waiters.push(waiter)
+  })
 }
 
 function makeBatches(files) {
@@ -56,26 +94,72 @@ router.post('/', async (req, res) => {
   }
 
   const { owner, repo, branch, files, message } = req.body
+  const validRequest =
+    typeof owner === 'string' && owner &&
+    typeof repo === 'string' && repo &&
+    typeof branch === 'string' && branch &&
+    Array.isArray(files) &&
+    (message === undefined || typeof message === 'string') &&
+    files.every(
+      (f) =>
+        f &&
+        typeof f.path === 'string' &&
+        typeof f.name === 'string' && f.name &&
+        isSafeTreePath(f.targetPath)
+    )
+  if (!validRequest) {
+    return res.status(400).json({ error: 'Invalid upload request' })
+  }
+
+  const preparedFiles = []
+  for (const file of files) {
+    const resolvedPath = resolveAllowedFile(file.path)
+    if (!resolvedPath) {
+      return res.status(400).json({ error: 'File not found or outside allowed folders' })
+    }
+    preparedFiles.push({ ...file, path: resolvedPath })
+  }
+
   const octokit = new Octokit({ auth: config.token })
   const tempBranches = []
   let result
   let statusCode = 200
+  let releaseLock = null
 
-  const release = await acquireBranchLock(`${owner}/${repo}/${branch}`)
   try {
-    const { data: refData } = await withRetry(
-      () => octokit.git.getRef({ owner, repo, ref: `heads/${branch}` }),
-      { label: 'getRef' }
-    )
+    releaseLock = await acquireBranchLock(`${owner}/${repo}/${branch}`)
+
+    let refData
+    try {
+      ;({ data: refData } = await withRetry(
+        () => octokit.git.getRef({ owner, repo, ref: `heads/${branch}` }),
+        { label: 'getRef' }
+      ))
+    } catch (err) {
+      if (err.status !== 404) throw err
+      // Tell a missing repo apart from a repo whose branch has no commits yet.
+      let repoExists = false
+      try {
+        await octokit.repos.get({ owner, repo })
+        repoExists = true
+      } catch (repoErr) {
+        if (repoErr.status !== 404) throw repoErr
+      }
+      if (!repoExists) throw err
+      const empty = new Error(`Branch "${branch}" has no commits yet — push an initial commit first`)
+      empty.status = 400
+      throw empty
+    }
     let currentCommitSha = refData.object.sha
 
     const { data: baseCommit } = await withRetry(
       () => octokit.git.getCommit({ owner, repo, commit_sha: currentCommitSha }),
       { label: 'getCommit' }
     )
-    let currentTreeSha = baseCommit.tree.sha
+    // Git's empty-tree SHA cannot be used as base_tree, so start without one.
+    let currentTreeSha = baseCommit.tree.sha === EMPTY_TREE_SHA ? null : baseCommit.tree.sha
 
-    for (const batch of makeBatches(files)) {
+    for (const batch of makeBatches(preparedFiles)) {
       // 1. Push the file contents with git, which avoids the API's size problems
       const { shas } = await pushBlobs({
         owner,
@@ -98,7 +182,7 @@ router.post('/', async (req, res) => {
             octokit.git.createTree({
               owner,
               repo,
-              base_tree: currentTreeSha,
+              ...(currentTreeSha ? { base_tree: currentTreeSha } : {}),
               tree: treeItems.slice(i, i + TREE_CHUNK),
             }),
           { label: 'createTree' }
@@ -112,7 +196,7 @@ router.post('/', async (req, res) => {
           octokit.git.createCommit({
             owner,
             repo,
-            message: message || `Add ${files.length} file(s) via GitDrop`,
+            message: message || `Add ${preparedFiles.length} file(s) via GitDrop`,
             tree: currentTreeSha,
             parents: [currentCommitSha],
           }),
@@ -140,7 +224,7 @@ router.post('/', async (req, res) => {
     }
   } catch (err) {
     console.error(err)
-    statusCode = err.status === 404 ? 404 : 500
+    statusCode = err.status === 404 ? 404 : [400, 409].includes(err.status) ? err.status : 500
     result =
       err.status === 404
         ? { error: 'Repository not found — it may have been deleted or renamed' }
@@ -155,7 +239,7 @@ router.post('/', async (req, res) => {
         // best effort
       }
     }
-    release()
+    releaseLock?.()
   }
 
   res.status(statusCode).json(result)
