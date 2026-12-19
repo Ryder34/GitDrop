@@ -12,6 +12,7 @@ import hardDriveIcon from './assets/icons/hard-drive.svg'
 import inboxIcon from './assets/icons/inbox.svg'
 import mapPinIcon from './assets/icons/map-pin.svg'
 import monitorIcon from './assets/icons/monitor.svg'
+import musicIcon from './assets/icons/music.svg'
 import packageIcon from './assets/icons/package.svg'
 import plusIcon from './assets/icons/plus.svg'
 import refreshIcon from './assets/icons/refresh-cw.svg'
@@ -33,6 +34,7 @@ const icons = {
   inbox: inboxIcon,
   'map-pin': mapPinIcon,
   monitor: monitorIcon,
+  music: musicIcon,
   package: packageIcon,
   plus: plusIcon,
   refresh: refreshIcon,
@@ -53,6 +55,90 @@ function Icon({ name, size = 16, className = '' }) {
       aria-hidden="true"
     />
   )
+}
+
+// Keep these lists in sync with backend/utils/preview.js. Other files get matching icons.
+const IMAGE_FORMATS = new Set(['avif', 'bmp', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'webp'])
+const VIDEO_FORMATS = new Set(['m4v', 'mov', 'mp4', 'ogv', 'webm'])
+const OTHER_VIDEO_FORMATS = new Set(['3gp', 'avi', 'flv', 'm2ts', 'mkv', 'mpeg', 'mpg', 'ts', 'wmv'])
+const AUDIO_FORMATS = new Set(['aac', 'flac', 'm4a', 'mid', 'midi', 'mp3', 'oga', 'ogg', 'opus', 'wav', 'wma'])
+
+function mediaInfo(name) {
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
+  if (IMAGE_FORMATS.has(ext)) return { kind: 'image', previewable: true, icon: 'file' }
+  if (VIDEO_FORMATS.has(ext)) return { kind: 'video', previewable: true, icon: 'film' }
+  if (OTHER_VIDEO_FORMATS.has(ext)) return { kind: 'video', previewable: false, icon: 'film' }
+  if (AUDIO_FORMATS.has(ext)) return { kind: 'audio', previewable: false, icon: 'music' }
+  return { kind: 'file', previewable: false, icon: 'file' }
+}
+
+function repoPreviewUrl(owner, repo, filePath, branch) {
+  const params = new URLSearchParams({ path: filePath, branch })
+  return `/api/browse/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview?${params}`
+}
+
+function releasePreviewUrl(owner, repo, assetId) {
+  return `/api/release/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/asset/${assetId}/preview`
+}
+
+function localPreviewUrl(filePath) {
+  return `/api/fs/preview?path=${encodeURIComponent(filePath)}`
+}
+
+// Cycle through previewable files, wrapping around at both ends.
+function shiftPreview(prev, step) {
+  if (!prev || prev.items.length < 2) return prev
+  return { ...prev, index: (prev.index + step + prev.items.length) % prev.items.length }
+}
+
+// Thumbnail for grid tiles; falls back to the file-type icon if media fails to load.
+function Thumb({ kind, src, icon = 'file', iconSize = 34 }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed || (kind !== 'image' && kind !== 'video')) {
+    return <Icon name={icon} size={iconSize} />
+  }
+  if (kind === 'video') {
+    return (
+      <video
+        className="thumb-media"
+        src={`${src}#t=0.1`}
+        preload="metadata"
+        muted
+        playsInline
+        tabIndex={-1}
+        aria-hidden="true"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return (
+    <img
+      className="thumb-media"
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
+// Full-size preview; falls back to the file-type icon if the media fails.
+function PreviewMedia({ item }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="preview-fallback">
+        <Icon name={mediaInfo(item.name).icon} size={44} />
+        <span>Preview could not be loaded.</span>
+      </div>
+    )
+  }
+  if (item.kind === 'video') {
+    return <video src={item.src} controls playsInline onError={() => setFailed(true)} />
+  }
+  return <img src={item.src} alt={item.name} onError={() => setFailed(true)} />
 }
 
 // One consistent error row with an optional retry action.
@@ -392,6 +478,7 @@ function App() {
   const [selectedRemoteFiles, setSelectedRemoteFiles] = useState([]) // { path, name, type: 'repo' | 'release', asset? }
 
   const [confirmDialog, setConfirmDialog] = useState(null) // { message, onConfirm } | null
+  const [preview, setPreview] = useState(null) // { items: [{ key, name, kind, src }], index } | null
 
   const [toast, setToast] = useState(null) // { message, type: 'success' | 'error' }
 
@@ -413,6 +500,7 @@ function App() {
   const [changingAccount, setChangingAccount] = useState(false)
   const accountRef = useRef(null)
 
+  const previewOpen = Boolean(preview)
   const authShown = useDelayedFlag(authLoading)
   const reposShown = useDelayedFlag(connected && reposLoading)
   const branchesShown = useDelayedFlag(!!selectedRepo && branchesLoading)
@@ -436,9 +524,9 @@ function App() {
       .finally(() => setAuthLoading(false))
   }, [])
 
-  // Focus the confirm dialog, trap Tab inside it, close on Escape, and restore focus.
+  // Focus the open dialog, trap Tab inside it, close on Escape, and restore focus.
   useEffect(() => {
-    if (!confirmDialog) return
+    if (!confirmDialog && !previewOpen) return
     const box = modalRef.current
     if (!box) return
     modalReturnFocusRef.current = document.activeElement
@@ -451,7 +539,15 @@ function App() {
     function handleKeyDown(event) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        setConfirmDialog(null)
+        if (confirmDialog) setConfirmDialog(null)
+        else setPreview(null)
+        return
+      }
+      if (!confirmDialog && previewOpen && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (event.target?.tagName === 'VIDEO') return
+        event.preventDefault()
+        const step = event.key === 'ArrowLeft' ? -1 : 1
+        setPreview((prev) => shiftPreview(prev, step))
         return
       }
       if (event.key !== 'Tab') return
@@ -476,7 +572,7 @@ function App() {
       document.removeEventListener('keydown', handleKeyDown)
       modalReturnFocusRef.current?.focus?.()
     }
-  }, [confirmDialog])
+  }, [confirmDialog, previewOpen])
 
   // Close the account menu on outside click or Escape.
   useEffect(() => {
@@ -626,6 +722,11 @@ function App() {
     clearTimeout(toastTimerRef.current)
     setToast({ id: ++toastIdRef.current, message, type })
     toastTimerRef.current = setTimeout(() => setToast(null), 3000)
+  }
+
+  function openPreviewList(items, key) {
+    const index = items.findIndex((item) => item.key === key)
+    if (index >= 0) setPreview({ items, index })
   }
 
   function cleanupDropBatch() {
@@ -1606,6 +1707,7 @@ function App() {
   const uploadBusy = checking || uploading || Boolean(walkingFolderPath) || dropBusy
   const canDrop = activeTab === 'upload' && Boolean(selectedRepo) && Boolean(branch) && !uploadBusy
   const remoteActionKey = remoteAction?.key
+  const [repoOwner = '', repoName = ''] = selectedRepo.split('/')
   const filteredBrowseItems = browseItems.filter((item) =>
     item.name.toLowerCase().includes(browseSearchTerm.toLowerCase())
   )
@@ -1615,6 +1717,43 @@ function App() {
   const filteredReleaseAssets = releaseAssets.filter((asset) =>
     asset.name.toLowerCase().includes(remoteSearchTerm.toLowerCase())
   )
+  const remotePreviewItems = filteredRemoteEntries.flatMap((entry) => {
+    if (entry.type === 'dir') return []
+    const info = mediaInfo(entry.name)
+    return info.previewable
+      ? [{
+          key: entry.path,
+          name: entry.name,
+          kind: info.kind,
+          src: repoPreviewUrl(repoOwner, repoName, entry.path, branch),
+        }]
+      : []
+  })
+  const releasePreviewItems = filteredReleaseAssets.flatMap((asset) => {
+    const info = mediaInfo(asset.name)
+    return info.previewable
+      ? [{
+          key: asset.id,
+          name: asset.name,
+          kind: info.kind,
+          src: releasePreviewUrl(repoOwner, repoName, asset.id),
+        }]
+      : []
+  })
+  const localBrowsePreviewItems = filteredBrowseItems.flatMap((item) => {
+    if (item.isDir) return []
+    const info = mediaInfo(item.name)
+    return info.previewable
+      ? [{ key: item.path, name: item.name, kind: info.kind, src: localPreviewUrl(item.path) }]
+      : []
+  })
+  const queuePreviewItems = selectedFiles.flatMap((file) => {
+    const info = mediaInfo(file.name)
+    return info.previewable
+      ? [{ key: file.path, name: file.name, kind: info.kind, src: localPreviewUrl(file.path) }]
+      : []
+  })
+  const previewItem = preview ? preview.items[preview.index] || null : null
   const liveStatus =
     [
       [reposLoading, 'Loading repositories...'],
@@ -1967,18 +2106,23 @@ function App() {
           ) : (
             <>
               {folders.length > 0 && (
-                <ul className="file-list">
+                <ul className="media-grid">
                   {folders.map((folder) => (
-                    <li key={folder.path}>
+                    <li key={folder.path} className="media-tile media-tile-folder">
                       <button
-                        className="row-button"
+                        className="media-open"
                         onClick={() => {
                           setFoldersLoading(true)
                           setCurrentPath(folder.path)
                         }}
                         disabled={foldersLoading || uploadBusy}
+                        title={`Open folder ${folder.name}`}
                       >
-                        <Icon name="folder" size={15} /> {folder.name}
+                        <span className="media-thumb"><Icon name="folder" size={34} /></span>
+                        <span className="media-meta">
+                          <span className="media-name" title={folder.name}>{folder.name}</span>
+                          <span className="file-size">Folder</span>
+                        </span>
                       </button>
                     </li>
                   ))}
@@ -2068,43 +2212,83 @@ function App() {
                 )}
 
                 {!browseShown && !browseError && filteredBrowseItems.length > 0 && (
-                  <ul className="file-list">
-                    {filteredBrowseItems.map((item) => (
-                      <li key={item.path}>
-                        {item.isDir ? (
-                          <span className="file-row-left" style={{ width: '100%' }}>
+                  <ul className="media-grid">
+                    {filteredBrowseItems.map((item) => {
+                      const info = item.isDir ? null : mediaInfo(item.name)
+                      const localPreviewItem = info?.previewable
+                        ? localBrowsePreviewItems.find((p) => p.key === item.path)
+                        : null
+                      const previewUrl = localPreviewItem?.src || ''
+                      const selected = !!selectedFiles.find((f) => f.path === item.path)
+                      const tileBody = (
+                        <>
+                          <span className="media-thumb">
+                            {item.isDir ? (
+                              <Icon name="folder" size={34} />
+                            ) : (
+                              <Thumb key={item.path} kind={info.kind} src={previewUrl} icon={info.icon} />
+                            )}
+                            {info?.previewable && info.kind === 'video' && <span className="media-play" />}
+                          </span>
+                          <span className="media-meta">
+                            <span className="media-name" title={item.name}>{item.name}</span>
+                            <span className="file-size">
+                              {item.isDir ? 'Folder' : `(${(item.size / 1024).toFixed(1)} KB)`}
+                            </span>
+                          </span>
+                        </>
+                      )
+                      return (
+                        <li key={item.path} className={`media-tile${item.isDir ? ' media-tile-folder' : ''}`}>
+                          {!item.isDir && (
+                            <label className="media-check">
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={() => toggleFileSelect(item)}
+                                disabled={uploadBusy}
+                                aria-label={`Select ${item.name}`}
+                              />
+                            </label>
+                          )}
+                          {item.isDir ? (
                             <button
-                              className="row-button"
+                              className="media-open"
                               onClick={() => loadBrowsePath(item.path)}
                               disabled={browseLoading || uploadBusy}
+                              title={`Open folder ${item.name}`}
                             >
-                              <Icon name="folder" size={15} /> {item.name}
+                              {tileBody}
                             </button>
+                          ) : info.previewable ? (
                             <button
-                              onClick={() => selectFolder(item)}
-                              disabled={Boolean(walkingFolderPath) || uploadBusy}
-                            >
-                              {walkingFolderPath === item.path ? (
-                                <><span className="spinner" /> Adding...</>
-                              ) : (
-                                'Select whole folder'
-                              )}
-                            </button>
-                          </span>
-                        ) : (
-                          <label className="file-row-left" style={{ width: '100%' }}>
-                            <input
-                              type="checkbox"
-                              checked={!!selectedFiles.find((f) => f.path === item.path)}
-                              onChange={() => toggleFileSelect(item)}
+                              className="media-open"
+                              onClick={() => openPreviewList(localBrowsePreviewItems, item.path)}
                               disabled={uploadBusy}
-                            />
-                            <span>{item.name}</span>
-                            <span className="file-size">({(item.size / 1024).toFixed(1)} KB)</span>
-                          </label>
-                        )}
-                      </li>
-                    ))}
+                              title={`Preview ${item.name}`}
+                            >
+                              {tileBody}
+                            </button>
+                          ) : (
+                            <div className="media-open media-open-static">{tileBody}</div>
+                          )}
+                          {item.isDir && (
+                            <div className="media-actions">
+                              <button
+                                onClick={() => selectFolder(item)}
+                                disabled={Boolean(walkingFolderPath) || uploadBusy}
+                              >
+                                {walkingFolderPath === item.path ? (
+                                  <><span className="spinner" /> Adding...</>
+                                ) : (
+                                  'Select whole folder'
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 )}
               </div>
@@ -2120,22 +2304,54 @@ function App() {
                         Clear queue
                       </button>
                     </div>
-                    <ul className="file-list">
-                      {selectedFiles.map((f) => (
-                        <li key={f.path}>
-                          <span className="file-row-left">
-                            {f.folderRoot ? `${f.folderRoot}/${f.relativePath}` : f.name}
-                            <span className="file-size">({(f.size / 1024).toFixed(1)} KB)</span>
-                          </span>
-                          <button
-                            className="danger-text"
-                            onClick={() => toggleFileSelect(f)}
-                            disabled={uploadBusy}
-                          >
-                            remove
-                          </button>
-                        </li>
-                      ))}
+                    <ul className="media-grid">
+                      {selectedFiles.map((f) => {
+                        const info = mediaInfo(f.name)
+                        const queuePreviewItem = info.previewable
+                          ? queuePreviewItems.find((p) => p.key === f.path)
+                          : null
+                        const previewUrl = queuePreviewItem?.src || ''
+                        const displayName = f.folderRoot
+                          ? `${f.folderRoot}/${f.relativePath}`
+                          : f.name
+                        const tileBody = (
+                          <>
+                            <span className="media-thumb">
+                              <Thumb key={f.path} kind={info.kind} src={previewUrl} icon={info.icon} />
+                              {info.previewable && info.kind === 'video' && <span className="media-play" />}
+                            </span>
+                            <span className="media-meta">
+                              <span className="media-name" title={displayName}>{displayName}</span>
+                              <span className="file-size">({(f.size / 1024).toFixed(1)} KB)</span>
+                            </span>
+                          </>
+                        )
+                        return (
+                          <li key={f.path} className="media-tile">
+                            {info.previewable ? (
+                              <button
+                                className="media-open"
+                                onClick={() => openPreviewList(queuePreviewItems, f.path)}
+                                disabled={uploadBusy}
+                                title={`Preview ${displayName}`}
+                              >
+                                {tileBody}
+                              </button>
+                            ) : (
+                              <div className="media-open media-open-static">{tileBody}</div>
+                            )}
+                            <div className="media-actions">
+                              <button
+                                className="danger-text"
+                                onClick={() => toggleFileSelect(f)}
+                                disabled={uploadBusy}
+                              >
+                                remove
+                              </button>
+                            </div>
+                          </li>
+                        )
+                      })}
                     </ul>
                     <button className="primary" onClick={handleCheckAndUpload} disabled={uploadBusy}>
                       {checking ? (
@@ -2440,30 +2656,70 @@ function App() {
           )}
 
           {!remoteShown && !remoteLoading && !remoteError && filteredRemoteEntries.length > 0 && (
-            <ul className="file-list">
-              {filteredRemoteEntries.map((entry) => (
-                <li key={entry.path}>
-                  {entry.type === 'dir' ? (
-                    <button
-                      className="row-button"
-                      onClick={() => loadRemotePath(entry.path)}
-                      disabled={remoteBusy || remoteLoading}
-                    >
-                      <Icon name="folder" size={15} /> {entry.name}
-                    </button>
-                  ) : (
-                    <>
-                      <label className="file-row-left">
+            <ul className="media-grid">
+              {filteredRemoteEntries.map((entry) => {
+                const isFolder = entry.type === 'dir'
+                const info = isFolder ? null : mediaInfo(entry.name)
+                const previewUrl = info?.previewable
+                  ? repoPreviewUrl(repoOwner, repoName, entry.path, branch)
+                  : ''
+                const selected = !!selectedRemoteFiles.find(
+                  (f) => f.type === 'repo' && f.path === entry.path
+                )
+                const tileBody = (
+                  <>
+                    <span className="media-thumb">
+                      {isFolder ? (
+                        <Icon name="folder" size={34} />
+                      ) : (
+                        <Thumb key={entry.path} kind={info.kind} src={previewUrl} icon={info.icon} />
+                      )}
+                      {info?.previewable && info.kind === 'video' && <span className="media-play" />}
+                    </span>
+                    <span className="media-meta">
+                      <span className="media-name" title={entry.name}>{entry.name}</span>
+                      <span className="file-size">
+                        {isFolder ? 'Folder' : `(${(entry.size / 1024).toFixed(1)} KB)`}
+                      </span>
+                    </span>
+                  </>
+                )
+                return (
+                  <li key={entry.path} className={`media-tile${isFolder ? ' media-tile-folder' : ''}`}>
+                    {!isFolder && (
+                      <label className="media-check">
                         <input
                           type="checkbox"
-                          checked={!!selectedRemoteFiles.find((f) => f.type === 'repo' && f.path === entry.path)}
+                          checked={selected}
                           onChange={() => toggleRemoteSelect({ ...entry, type: 'repo' })}
                           disabled={remoteBusy || remoteLoading}
+                          aria-label={`Select ${entry.name}`}
                         />
-                        <Icon name="file" size={15} /> {entry.name}
-                        <span className="file-size">({(entry.size / 1024).toFixed(1)} KB)</span>
                       </label>
-                      <span className="row-actions">
+                    )}
+                    {isFolder ? (
+                      <button
+                        className="media-open"
+                        onClick={() => loadRemotePath(entry.path)}
+                        disabled={remoteBusy || remoteLoading}
+                        title={`Open folder ${entry.name}`}
+                      >
+                        {tileBody}
+                      </button>
+                    ) : info.previewable ? (
+                      <button
+                        className="media-open"
+                        onClick={() => openPreviewList(remotePreviewItems, entry.path)}
+                        disabled={remoteBusy || remoteLoading}
+                        title={`Preview ${entry.name}`}
+                      >
+                        {tileBody}
+                      </button>
+                    ) : (
+                      <div className="media-open media-open-static">{tileBody}</div>
+                    )}
+                    {!isFolder && (
+                      <div className="media-actions">
                         <button
                           onClick={() => handleDownload(entry)}
                           disabled={remoteBusy || remoteLoading}
@@ -2489,11 +2745,11 @@ function App() {
                             <><Icon name="trash" size={13} /> Delete</>
                           )}
                         </button>
-                      </span>
-                    </>
-                  )}
-                </li>
-              ))}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
 
@@ -2538,41 +2794,82 @@ function App() {
                   <span>No release files match "{remoteSearchTerm}"</span>
                 </div>
               ) : (
-                <ul className="file-list">
-                  {filteredReleaseAssets.map((asset) => (
-                    <li key={asset.id}>
-                      <label className="file-row-left">
-                        <input
-                          type="checkbox"
-                          checked={!!selectedRemoteFiles.find((f) => f.type === 'release' && f.path === asset.name)}
-                          onChange={() => toggleRemoteSelect({ path: asset.name, name: asset.name, type: 'release', asset })}
-                          disabled={remoteBusy || releaseLoading}
-                        />
-                        <Icon name="film" size={15} /> {asset.name}
-                        <span className="file-size">({(asset.size / 1024 / 1024).toFixed(1)} MB)</span>
-                      </label>
-                      <span className="row-actions">
-                        <a className="button-link" href={asset.url} target="_blank" rel="noreferrer">
-                          <Icon name="download" size={13} /> Download
-                        </a>
-                        <button
-                          className="danger-text"
-                          disabled={remoteBusy || releaseLoading}
-                          onClick={() =>
-                            askToDelete(`Delete "${asset.name}" from the release? This cannot be undone.`, () =>
-                              deleteReleaseAsset(asset)
-                            )
-                          }
-                        >
-                          {remoteActionKey === `delete-release:${asset.id}` ? (
-                            <><span className="spinner" /> Deleting...</>
-                          ) : (
-                            <><Icon name="trash" size={13} /> Delete</>
-                          )}
-                        </button>
-                      </span>
-                    </li>
-                  ))}
+                <ul className="media-grid">
+                  {filteredReleaseAssets.map((asset) => {
+                    const info = mediaInfo(asset.name)
+                    const previewUrl = info.previewable
+                      ? releasePreviewUrl(repoOwner, repoName, asset.id)
+                      : ''
+                    const selected = !!selectedRemoteFiles.find(
+                      (f) => f.type === 'release' && f.path === asset.name
+                    )
+                    const tileBody = (
+                      <>
+                        <span className="media-thumb">
+                          <Thumb key={asset.id} kind={info.kind} src={previewUrl} icon={info.icon} />
+                          {info.previewable && info.kind === 'video' && <span className="media-play" />}
+                        </span>
+                        <span className="media-meta">
+                          <span className="media-name" title={asset.name}>{asset.name}</span>
+                          <span className="file-size">
+                            ({(asset.size / 1024 / 1024).toFixed(1)} MB)
+                          </span>
+                        </span>
+                      </>
+                    )
+                    return (
+                      <li key={asset.id} className="media-tile">
+                        <label className="media-check">
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() =>
+                              toggleRemoteSelect({
+                                path: asset.name,
+                                name: asset.name,
+                                type: 'release',
+                                asset,
+                              })
+                            }
+                            disabled={remoteBusy || releaseLoading}
+                            aria-label={`Select ${asset.name}`}
+                          />
+                        </label>
+                        {info.previewable ? (
+                          <button
+                            className="media-open"
+                            onClick={() => openPreviewList(releasePreviewItems, asset.id)}
+                            disabled={remoteBusy || releaseLoading}
+                            title={`Preview ${asset.name}`}
+                          >
+                            {tileBody}
+                          </button>
+                        ) : (
+                          <div className="media-open media-open-static">{tileBody}</div>
+                        )}
+                        <div className="media-actions">
+                          <a className="button-link" href={asset.url} target="_blank" rel="noreferrer">
+                            <Icon name="download" size={13} /> Download
+                          </a>
+                          <button
+                            className="danger-text"
+                            disabled={remoteBusy || releaseLoading}
+                            onClick={() =>
+                              askToDelete(`Delete "${asset.name}" from the release? This cannot be undone.`, () =>
+                                deleteReleaseAsset(asset)
+                              )
+                            }
+                          >
+                            {remoteActionKey === `delete-release:${asset.id}` ? (
+                              <><span className="spinner" /> Deleting...</>
+                            ) : (
+                              <><Icon name="trash" size={13} /> Delete</>
+                            )}
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </div>
@@ -2590,6 +2887,58 @@ function App() {
       )}
         </main>
       </div>
+
+      <Presence when={Boolean(preview)}>
+        {preview && previewItem && (
+          <div
+            className="modal-overlay"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setPreview(null)
+            }}
+          >
+            <div
+              className="modal-box preview-box"
+              ref={modalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="preview-title"
+            >
+              <div className="preview-head">
+                <p id="preview-title" className="preview-title">{previewItem.name}</p>
+                {preview.items.length > 1 && (
+                  <span className="preview-count">{preview.index + 1} / {preview.items.length}</span>
+                )}
+                <button onClick={() => setPreview(null)}>Close</button>
+              </div>
+              <div className="preview-media">
+                <PreviewMedia key={previewItem.src} item={previewItem} />
+                {preview.items.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className="preview-arrow preview-arrow-prev"
+                      onClick={() => setPreview((prev) => shiftPreview(prev, -1))}
+                      aria-label="Previous image or video"
+                      title="Previous"
+                    >
+                      ←
+                    </button>
+                    <button
+                      type="button"
+                      className="preview-arrow preview-arrow-next"
+                      onClick={() => setPreview((prev) => shiftPreview(prev, 1))}
+                      aria-label="Next image or video"
+                      title="Next"
+                    >
+                      →
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </Presence>
 
       <Presence when={Boolean(confirmDialog)}>
         {confirmDialog && (

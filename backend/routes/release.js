@@ -5,6 +5,7 @@ import { readConfig } from '../config.js'
 
 import { getOrCreateJob, cleanupJob, createTrackedStream } from '../utils/progressTracker.js'
 import { withRetry } from '../utils/retry.js'
+import { isPreviewTooLarge, previewContentType, sendPreview } from '../utils/preview.js'
 import { resolveAllowedFile } from './fs.js'
 
 const router = express.Router()
@@ -280,6 +281,54 @@ router.post('/upload', async (req, res) => {
     }
     const status = err.status === 400 ? 400 : err.status === 404 ? 404 : 500
     res.status(status).json({ error: err.message || 'Release upload failed' })
+  }
+})
+
+// GET /api/release/:owner/:repo/asset/:assetId/preview
+// Streams an image/video release asset through the stored token for thumbnails.
+router.get('/:owner/:repo/asset/:assetId/preview', async (req, res) => {
+  const config = readConfig()
+  if (!config.token) {
+    return res.status(401).json({ error: 'Not connected' })
+  }
+
+  const { owner, repo, assetId } = req.params
+  if (!/^\d+$/.test(assetId)) {
+    return res.status(400).json({ error: 'Invalid asset id' })
+  }
+  const octokit = new Octokit({ auth: config.token })
+
+  try {
+    const { data: asset } = await octokit.repos.getReleaseAsset({ owner, repo, asset_id: assetId })
+    const contentType = previewContentType(asset.name)
+    if (!contentType) {
+      return res.status(415).json({ error: 'No preview available for this asset type' })
+    }
+    if (isPreviewTooLarge(contentType, asset.size)) {
+      return res.status(413).json({ error: 'Image is too large to preview' })
+    }
+
+    const headers = {
+      Authorization: `Bearer ${config.token}`,
+      Accept: 'application/octet-stream',
+      'User-Agent': 'GitDrop',
+      'Accept-Encoding': 'identity',
+    }
+    if (typeof req.headers.range === 'string' && req.headers.range.startsWith('bytes=')) {
+      headers.Range = req.headers.range
+    }
+    const upstream = await fetch(asset.url, { headers, redirect: 'follow' })
+    if (!upstream.ok) throw new Error(`GitHub returned ${upstream.status}`)
+    await sendPreview(res, upstream, contentType)
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.destroyed) res.destroy()
+      return
+    }
+    console.error(err)
+    res.status(err.status === 404 ? 404 : 500).json({
+      error: err.status === 404 ? 'Release asset not found' : 'Preview failed',
+    })
   }
 })
 

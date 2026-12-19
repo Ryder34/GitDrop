@@ -6,6 +6,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { walkFolder } from '../utils/walkFolder.js'
 import { RELEASE_ASSET_MAX_BYTES } from '../limits.js'
+import { isPreviewTooLarge, previewContentType, sendFilePreview } from '../utils/preview.js'
 
 const router = express.Router()
 
@@ -95,6 +96,38 @@ function resolveDropPath(batch, relative) {
   if (!dest.startsWith(base + path.sep)) return null
   return { base, dest }
 }
+
+// GET /api/fs/preview?path=... streams a preview of an allowed local image/video.
+router.get('/preview', async (req, res) => {
+  const requestedPath = typeof req.query.path === 'string' ? req.query.path : ''
+  const resolved = resolveAllowedFile(requestedPath)
+  if (!resolved) {
+    return res.status(400).json({ error: 'File not found or outside allowed folders' })
+  }
+  const contentType = previewContentType(path.basename(resolved))
+  if (!contentType) {
+    return res.status(415).json({ error: 'No preview available for this file type' })
+  }
+  let stat
+  try {
+    stat = fs.statSync(resolved)
+  } catch {
+    return res.status(400).json({ error: 'File not found or outside allowed folders' })
+  }
+  if (isPreviewTooLarge(contentType, stat.size)) {
+    return res.status(413).json({ error: 'Image is too large to preview' })
+  }
+  try {
+    await sendFilePreview(req, res, resolved, stat.size, contentType)
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.destroyed) res.destroy()
+      return
+    }
+    console.error(err)
+    res.status(500).json({ error: 'Preview failed' })
+  }
+})
 
 router.get('/list', (req, res) => {
   const requestedPath = req.query.path || os.homedir()

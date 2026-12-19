@@ -18,6 +18,7 @@ try {
   const { listDirectory, EMPTY_TREE_SHA } = await import('./listDir.js')
   const { routeFile } = await import('../limits.js')
   const { isSafeTreePath } = await import('./layout.js')
+  const { previewContentType, isPreviewTooLarge, MAX_IMAGE_PREVIEW_BYTES, parseByteRange } = await import('./preview.js')
   const { acquireBranchLock, isValidUploadRequest } = await import('../routes/upload.js')
   const { pushBlobs } = await import('./gitPush.js')
   const { writeConfig, readConfig } = await import('../config.js')
@@ -146,6 +147,30 @@ try {
     () => listDirectory(fakeOctokit({ truncated: true }), { ...args, dirPath: 'docs' }),
     (err) => err.status === 422
   )
+
+  // Preview types are limited to formats browsers can display and images are capped in size.
+  assert.equal(previewContentType('photo.JPG'), 'image/jpeg')
+  assert.equal(previewContentType('diagram.svg'), 'image/svg+xml')
+  assert.equal(previewContentType('clip.mp4'), 'video/mp4')
+  assert.equal(previewContentType('clip.WEBM'), 'video/webm')
+  assert.equal(previewContentType('song.mp3'), null)
+  assert.equal(previewContentType('notes.txt'), null)
+  assert.equal(previewContentType('.png'), null)
+  assert.equal(previewContentType(null), null)
+  assert.equal(isPreviewTooLarge('image/png', MAX_IMAGE_PREVIEW_BYTES), false)
+  assert.equal(isPreviewTooLarge('image/png', MAX_IMAGE_PREVIEW_BYTES + 1), true)
+  assert.equal(isPreviewTooLarge('video/mp4', MAX_IMAGE_PREVIEW_BYTES + 1), false)
+
+  // Byte ranges are clamped, support suffixes, and reject invalid/unsatisfiable ranges.
+  assert.deepEqual(parseByteRange('bytes=0-49', 185), { start: 0, end: 49 })
+  assert.deepEqual(parseByteRange('bytes=100-', 185), { start: 100, end: 184 })
+  assert.deepEqual(parseByteRange('bytes=0-999', 185), { start: 0, end: 184 })
+  assert.deepEqual(parseByteRange('bytes=-50', 185), { start: 135, end: 184 })
+  assert.deepEqual(parseByteRange('bytes=-999', 185), { start: 0, end: 184 })
+  for (const bad of ['bytes=185-', 'bytes=50-10', 'bytes=abc', 'bytes=-0', 'bytes=0-1,3-4', 'items=0-1', 'bytes=-', null]) {
+    assert.equal(parseByteRange(bad, 185), null, `expected no range: ${JSON.stringify(bad)}`)
+  }
+  assert.equal(parseByteRange('bytes=0-0', 0), null)
 
   // Empty files go to commit so GitHub Releases never gets a zero-byte asset.
   assert.equal(routeFile(0, 'clip.mp4'), 'commit')

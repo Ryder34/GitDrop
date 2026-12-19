@@ -7,6 +7,7 @@ import path from 'path'
 import { Octokit } from '@octokit/rest'
 import { readConfig } from '../config.js'
 import { listDirectory } from '../utils/listDir.js'
+import { isPreviewTooLarge, previewContentType, sendPreview } from '../utils/preview.js'
 import { isPathAllowed } from './fs.js'
 
 const router = express.Router()
@@ -48,6 +49,59 @@ router.get('/:owner/:repo', async (req, res) => {
     }
     console.error(err)
     res.status(500).json({ error: err.message || 'Failed to browse repo' })
+  }
+})
+
+// GET /api/browse/:owner/:repo/preview?path=&branch=
+// Streams an image/video preview through the stored token for private repos.
+router.get('/:owner/:repo/preview', async (req, res) => {
+  const config = readConfig()
+  if (!config.token) {
+    return res.status(401).json({ error: 'Not connected' })
+  }
+
+  const { owner, repo } = req.params
+  const { path: filePath, branch } = req.query
+  if (typeof filePath !== 'string' || !filePath) {
+    return res.status(400).json({ error: 'path is required' })
+  }
+
+  const octokit = new Octokit({ auth: config.token })
+
+  try {
+    const { data } = await octokit.repos.getContent({
+      owner,
+      repo,
+      path: filePath,
+      ref: branch,
+    })
+    if (Array.isArray(data) || data.type !== 'file') {
+      return res.status(400).json({ error: 'Path is not a file' })
+    }
+    const contentType = previewContentType(data.name)
+    if (!contentType) {
+      return res.status(415).json({ error: 'No preview available for this file type' })
+    }
+    if (isPreviewTooLarge(contentType, data.size)) {
+      return res.status(413).json({ error: 'Image is too large to preview' })
+    }
+
+    const headers = { 'Accept-Encoding': 'identity' }
+    if (typeof req.headers.range === 'string' && req.headers.range.startsWith('bytes=')) {
+      headers.Range = req.headers.range
+    }
+    const upstream = await fetch(data.download_url, { headers })
+    if (!upstream.ok) throw new Error(`GitHub returned ${upstream.status}`)
+    await sendPreview(res, upstream, contentType)
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.destroyed) res.destroy()
+      return
+    }
+    console.error(err)
+    res.status(err.status === 404 ? 404 : 500).json({
+      error: err.status === 404 ? 'File not found' : 'Preview failed',
+    })
   }
 })
 
