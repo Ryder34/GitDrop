@@ -18,7 +18,7 @@ try {
   const { listDirectory, EMPTY_TREE_SHA } = await import('./listDir.js')
   const { routeFile } = await import('../limits.js')
   const { isSafeTreePath } = await import('./layout.js')
-  const { acquireBranchLock } = await import('../routes/upload.js')
+  const { acquireBranchLock, isValidUploadRequest } = await import('../routes/upload.js')
   const { pushBlobs } = await import('./gitPush.js')
   const { writeConfig, readConfig } = await import('../config.js')
 
@@ -153,6 +153,56 @@ try {
   assert.equal(routeFile(0, 'empty.txt'), 'commit')
   assert.equal(routeFile(96 * 1024 * 1024 + 1, 'big.bin'), 'release')
   assert.equal(routeFile(2 * 1024 * 1024 * 1024 + 1, 'huge.bin'), 'blocked')
+
+  // Commit uploads from the frontend send only path + targetPath (no name field).
+  assert.equal(
+    isValidUploadRequest({
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      files: [{ path: '/tmp/a.txt', targetPath: 'a.txt' }],
+    }),
+    true
+  )
+  assert.equal(
+    isValidUploadRequest({
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      files: [{ path: '/tmp/a.txt', targetPath: 'a.txt' }],
+      message: 'msg',
+    }),
+    true
+  )
+  assert.equal(
+    isValidUploadRequest({
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      files: [{ path: '/tmp/a.txt', targetPath: 'a.txt', name: 'a.txt' }],
+    }),
+    true
+  )
+  assert.equal(
+    isValidUploadRequest({
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      files: [{ path: '/tmp/a.txt' }],
+    }),
+    false
+  )
+  assert.equal(
+    isValidUploadRequest({
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      files: [{ path: '/tmp/a.txt', targetPath: '../a.txt' }],
+    }),
+    false
+  )
+  assert.equal(isValidUploadRequest(undefined), false)
+  assert.equal(isValidUploadRequest(null), false)
 
   // Repository target paths must stay relative and clean.
   assert.equal(isSafeTreePath('a/b.txt'), true)

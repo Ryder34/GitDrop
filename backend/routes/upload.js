@@ -85,6 +85,20 @@ function makeBatches(files) {
   return batches
 }
 
+// Commit uploads only send local path + destination path (name is used by /api/plan and releases).
+export function isValidUploadRequest(body) {
+  if (!body || typeof body !== 'object') return false
+  const { owner, repo, branch, files, message } = body
+  return (
+    typeof owner === 'string' && owner &&
+    typeof repo === 'string' && repo &&
+    typeof branch === 'string' && branch &&
+    Array.isArray(files) &&
+    (message === undefined || typeof message === 'string') &&
+    files.every((f) => f && typeof f.path === 'string' && isSafeTreePath(f.targetPath))
+  )
+}
+
 // POST /api/upload
 // body: { owner, repo, branch, files: [{ path, targetPath }], message }
 router.post('/', async (req, res) => {
@@ -93,23 +107,10 @@ router.post('/', async (req, res) => {
     return res.status(401).json({ error: 'Not connected' })
   }
 
-  const { owner, repo, branch, files, message } = req.body
-  const validRequest =
-    typeof owner === 'string' && owner &&
-    typeof repo === 'string' && repo &&
-    typeof branch === 'string' && branch &&
-    Array.isArray(files) &&
-    (message === undefined || typeof message === 'string') &&
-    files.every(
-      (f) =>
-        f &&
-        typeof f.path === 'string' &&
-        typeof f.name === 'string' && f.name &&
-        isSafeTreePath(f.targetPath)
-    )
-  if (!validRequest) {
+  if (!isValidUploadRequest(req.body)) {
     return res.status(400).json({ error: 'Invalid upload request' })
   }
+  const { owner, repo, branch, files, message } = req.body
 
   const preparedFiles = []
   for (const file of files) {
